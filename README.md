@@ -65,7 +65,7 @@
 
 推到飞书群里是这样，同一次运行，节选，去掉了普通用户的昵称：
 
-<img src="docs/feishu-card.png" width="480" alt="飞书群里的同行早报：小红书、抖音、公众号的新内容，和盯着的作品涨了多少">
+<img src="https://raw.githubusercontent.com/data-x-api/social-media-monitor/main/docs/feishu-card.png" width="480" alt="飞书群里的同行早报：小红书、抖音、公众号的新内容，和盯着的作品涨了多少">
 
 这次都查完了。有没查完的，会单独列出来，写成“翻满 3 页，还没接上上次（12-23 08:07），只连着看到 12-23 21:40，要接上大约得翻 8 页”这样。
 
@@ -86,6 +86,13 @@ git clone https://github.com/data-x-api/social-media-monitor && cd social-media-
 cp examples/xiaohongshu.txt watchlist.txt && cp .env.example .env   # 改名单，填 Key
 python3 monitor.py plan                                             # 最多花多少，不花钱
 python3 monitor.py run                                              # 跑一次
+```
+
+不想下载代码，装了 [uv](https://docs.astral.sh/uv/) 的可以直接用命令，名单、`.env` 和 `data/` 都放在当前文件夹：
+
+```bash
+uvx social-media-monitor plan      # 最多花多少，不花钱
+uvx social-media-monitor run       # 跑一次；也可以 pipx install social-media-monitor
 ```
 
 ## 名单怎么写
@@ -205,6 +212,7 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 - `python3 monitor.py plan` 先告诉你这次最多花多少，不花钱。没先看就直接 `run` 的，头一次也会先打印这份报价再开始；以后定时跑不再打印。
 - 断线、关机、重跑，用同一个请求编号取回结果，同一次请求不会扣两次。断了半小时以内再跑，接着上次断的那一页；更久就从最新一条重新看，这几页另算钱。
 - 刚查完的 6 小时内不再查。一定要再查，加 `--again`。
+- `run` 的退出码：都查完、都推成了是 0；有没查完的、名单里没对上的或没推成的是 1，日报里写着是哪一个、为什么。
 - 报错不收费。每次花了多少，日报里写着。
 - `run` 不再逐次问你，直接在名单里 `每次最多花`、`每月最多花` 的范围内花钱。设了每天自动跑，就等于你已经同意这个上限。
 
@@ -333,6 +341,8 @@ python3 monitor.py plan    # the most this run can cost, free
 python3 monitor.py run     # check once
 ```
 
+Or skip the download: with [uv](https://docs.astral.sh/uv/), `uvx social-media-monitor plan` and `uvx social-media-monitor run` do the same with the `watchlist.txt` and `.env` of the folder you are in (`pipx install social-media-monitor` works too).
+
 The first run only notes what is there as the starting point. From the second run on you get what changed. A run takes a few minutes and prints a line for each item as it is done. If it is cut off, run the same command again right away: within half an hour it picks up where it stopped.
 
 Or give this to Claude Code, Codex or Cursor:
@@ -349,6 +359,8 @@ Create a webhook, put its address in `.env`, and every report is posted there. N
 | Discord | `DISCORD_WEBHOOK` | Channel settings, Integrations, Webhooks, New webhook, Copy webhook URL |
 
 The message holds the most active posts of each kind and says how many more are in the saved report. If it cannot be posted, the next run posts it first, at no cost. To post it now: `python3 monitor.py push`.
+
+`run` exits with 0 when everything was checked and posted, and with 1 when something was not finished, could not be matched or was not posted; the report names it.
 
 ### Run it every day
 
