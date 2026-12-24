@@ -75,7 +75,7 @@
 
 > 把 https://github.com/data-x-api/social-media-monitor 下载到我的用户目录，读它的 README，帮我写好 watchlist.txt：小红书盯关键词［露营咖啡］，抖音盯账号［主页链接］，公众号盯［它任意一篇文章的链接］。写好先运行 `python3 monitor.py plan`，告诉我最多花多少，我同意了再运行 `python3 monitor.py run`。它要跑几分钟，查完一个打印一行；命令被掐断就马上原样再跑一次，会接着查，别加 `--again`。跑完把日报里“这次认下的账号”念给我核对。
 
-**2. 填 Key，定上限。** [拿一把 Key](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor)，自己填进 `.env` 里 `DATAXAPI_API_KEY=` 后面，不用发给 AI。用 `npx dataxapi login` 登录过的不用填。上限写在 `watchlist.txt` 的 `每次最多花`、`每月最多花`，单位美元。
+**2. 填 Key，定上限。** [拿一把 Key](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor)，自己填进 `.env` 里 `DATAXAPI_API_KEY=` 后面，不用发给 AI。用 `npx dataxapi login` 登录过的不用填。Key 只发给 `https://api.dataxapi.com`。上限写在 `watchlist.txt` 的 `每次最多花`、`每月最多花`，单位美元。
 
 **3. 跑一次。** 第一次每个对象只看一页，把现有内容记成起点，不当成新发，同时告诉你花了多少。日报最前面写着认下的是哪几个账号，看一眼认没认错。第二次开始报变化。
 
@@ -166,7 +166,7 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 
 ## 推到群里
 
-在群里加一个自定义机器人，把地址填进 `.env`。填了哪个就推哪个，都不填就只存本地。
+在群里加一个自定义机器人，把地址填进 `.env`。填了哪个就推哪个；都不填就只存本地，不往任何地方发。
 
 | 群 | 填哪个 | 机器人的安全设置 |
 |---|---|---|
@@ -205,6 +205,7 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 - 断线、关机、重跑，用同一个请求编号取回结果，同一次请求不会扣两次。断了半小时以内再跑，接着上次断的那一页；更久就从最新一条重新看，这几页另算钱。
 - 刚查完的 6 小时内不再查。一定要再查，加 `--again`。
 - 报错不收费。每次花了多少，日报里写着。
+- `run` 不再逐次问你，直接在名单里 `每次最多花`、`每月最多花` 的范围内花钱。设了每天自动跑，就等于你已经同意这个上限。
 
 ## 文件都在哪
 
@@ -313,7 +314,7 @@ https://www.tiktok.com/@starbucks/video/7722545448229031181
 
 **2. Add your key**
 
-[Create a key](https://dataxapi.com/signin/?button=gh-social-media-monitor) and write it in `.env` after `DATAXAPI_API_KEY=`. If you have signed in with `npx dataxapi login`, that key is used and there is nothing to write.
+[Create a key](https://dataxapi.com/signin/?button=gh-social-media-monitor) and write it in `.env` after `DATAXAPI_API_KEY=`. If you have signed in with `npx dataxapi login`, that key is used and there is nothing to write. The key is sent only to `https://api.dataxapi.com`.
 
 **3. See the price, then run**
 
@@ -330,7 +331,7 @@ Or give this to Claude Code, Codex or Cursor:
 
 ### Post it to Slack or Discord
 
-Create a webhook, put its address in `.env`, and every report is posted there. Leave it empty and the report is only saved.
+Create a webhook, put its address in `.env`, and every report is posted there. Nothing is sent anywhere until you fill in an address; without one the report is only saved on your computer.
 
 | Where | Line in `.env` | How to get the address |
 |---|---|---|
@@ -370,7 +371,7 @@ Prices are read from the [live list](https://dataxapi.com/pricing/?ref=gh-social
 | 1 YouTube video | $0.001 | $0.03 |
 | 1 X post | $0.0003 | $0.009 |
 
-An account that posts a lot takes more pages, and each page is a call. The run stops at `max per run` and `max per month`, in US dollars, and the report says where it stopped. What was checked within 6 hours is not checked again unless you add `--again`.
+An account that posts a lot takes more pages, and each page is a call. `run` does not ask before it spends: it stays within `max per run` and `max per month`, in US dollars, and says in the report where it stopped. Setting it to run every day means you have agreed to those limits. What was checked within 6 hours is not checked again unless you add `--again`.
 
 ### How it decides
 

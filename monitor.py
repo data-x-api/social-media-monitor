@@ -34,8 +34,8 @@ from http.client import HTTPException
 from itertools import groupby
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote_plus, urlencode
-from urllib.request import Request, urlopen
+from urllib.parse import quote_plus, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 HOUR, DAY = 3600, 86400
 # 加一个平台，只加这样一段。值是接口编号；"搜索" 和 "账号作品" 后面是固定参数，写几份就查几遍，合起来去重。
@@ -294,9 +294,26 @@ def bare(value):
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", value or "")).lower()
 
 
+class Stay(HTTPRedirectHandler):
+    """不跟跳转：urllib 跳到别的域名也会带着 Key。"""
+
+    def redirect_request(self, *_):
+        return None
+
+
+def ours(url):
+    """Key 只发给 DataXAPI 自己的域名；测试时可以是本机。"""
+    where = urlsplit(url)
+    return (where.scheme, where.netloc) == ("https", "api.dataxapi.com") or where.scheme in ("http", "https") and where.hostname in ("127.0.0.1", "localhost")
+
+
 def http(url, headers=None, data=None, timeout=120):
+    keyed = "Authorization" in (headers or {})
+    if keyed and not ours(url):
+        raise Stop(T("DATAXAPI_API_BASE 指向的不是 https://api.dataxapi.com，Key 没有发出去。删掉这个环境变量再跑",
+                     "DATAXAPI_API_BASE does not point to https://api.dataxapi.com, so your key was not sent. Remove that variable and run again"))
     try:
-        with urlopen(Request(url, data=data, headers=headers or {}), timeout=timeout) as response:
+        with (build_opener(Stay).open if keyed else urlopen)(Request(url, data=data, headers=headers or {}), timeout=timeout) as response:
             return response.status, response.read()
     except HTTPError as error:
         with error:
