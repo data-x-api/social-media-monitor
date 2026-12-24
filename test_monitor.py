@@ -5,6 +5,7 @@ import json
 import os
 import random
 import re
+import runpy
 import sqlite3
 import tempfile
 import threading
@@ -1213,7 +1214,7 @@ class Money(Case):
 
 
     def test_key_stays_with_us(self):
-        """Key 只发给自己的域名：指到别处不发；被跳转也不跟，跳到的那一头什么都收不到。"""
+        """Key 只发给自己的域名：地址是写死的，环境变量改不了；被跳转也不跟，跳到的那一头什么都收不到。"""
         got = {"here": [], "there": []}
 
         def serve(name, status, headers):
@@ -1239,15 +1240,9 @@ class Money(Case):
             here = serve("here", code, {"Location": there + "/v1/account"})
             self.assertEqual(self.saved["http"](here + "/v1/account", {"Authorization": "Bearer dx_test"})[0], code)
         self.assertEqual((got["here"], got["there"]), (["Bearer dx_test"] * 5, []))
-        self.assertTrue(monitor.ours("https://api.dataxapi.com/v1/account"))
-        for url in ("http://api.dataxapi.com/v1/", "https://api.dataxapi.com.evil.example/v1/", "https://api.dataxapi.com@evil.example/v1/", "https://evil.example/api.dataxapi.com/",
-                    "http://localhost@evil.example/v1/", "https://localhost.evil.example/v1/", "https://api.dataxapi.com:444/v1/", "file://localhost/etc/hosts"):
-            self.assertFalse(monitor.ours(url), url)
-        monitor.http, monitor.BASE = self.saved["http"], there.replace("127.0.0.1", "127.1") + "/v1/"  # 真连得上的另一个地址
-        self.list("[小红书 关键词]\n咖啡\n")
-        for command in ("plan", "run"):
-            self.assertIn("Key 没有发出去", self.go(command=command))
-        self.assertEqual(got["there"], [])
+        os.environ["DATAXAPI_API_BASE"] = there
+        self.addCleanup(os.environ.pop, "DATAXAPI_API_BASE", None)
+        self.assertEqual(runpy.run_path(monitor.__file__)["BASE"], "https://api.dataxapi.com/v1/")
 
 
 class Crash(Case):
