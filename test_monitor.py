@@ -873,6 +873,44 @@ class Platforms(Case):
         self.assertEqual(set(re.findall(r"post (\d)\]", self.part(text, "Growing fast"))), {"1", "2"})
         self.assertIn("“post 2” views 20,000 → 60,000", text)
 
+    def test_a_list_that_lags(self):
+        """2026-12-24 真遇到的：X、Instagram 的账号列表有时一个多小时都是同一份，再一下跳到新的。
+        同一份不说“没有变化”，新帖出来照样报新发；隔得近的两次不拿来说涨得快；单独盯的作品用单查的数，照报。"""
+        for platform, name in (("X", "2136046477520543977"), ("Instagram", "DhVGIPth8gw")):
+            with self.subTest(platform):
+                self.tearDown()
+                self.setUp()
+                self.list(f"[{platform} accounts]\n@cnn\n[{platform} posts]\n{name}\n")
+                self.fake.post(platform, name, T0 - HOUR, account="cnn", title="followed", likes=lambda t: 100 if t < T0 + 1800 else 900)
+                self.fake.post(platform, "p2", T0 - 2 * HOUR, account="cnn", title="in the list", likes=300)
+                self.go()
+                self.later(1)
+                text = self.go("--again")
+                self.assertIn("likes 100 → 900 in 1 hour", self.part(text, "Growing fast"))
+                self.fake.posts[platform, "p2"]["likes"] = 3000
+                self.later(1)
+                text = self.go("--again")
+                self.assertNotIn("in the list](", self.part(text, "Growing fast"))  # 离哪次都不到 3 小时
+                self.later(1)
+                text = self.go("--again")  # 和上一次一模一样
+                self.assertIn("gave the same copy of the list as last time", text)
+                self.assertNotIn("every account read in full", text)
+                self.fake.post(platform, "p3", self.fake.now - HOUR / 2, account="cnn", title="came with the next copy")
+                self.later(6)
+                text = self.go()
+                self.assertIn("came with the next copy", self.part(text, "New"))
+                self.assertIn("complete", text)
+                self.assertIn("can be an hour or two behind", text)
+
+    def test_a_quiet_account_is_not_a_lagging_list(self):
+        """没人看的老号，数字本来就不动：照写没有变化。"""
+        self.list("[Instagram accounts]\n@quiet\n")
+        self.fake.post("Instagram", "a", T0 - 9 * DAY, account="quiet", likes=80)
+        self.fake.post("Instagram", "b", T0 - DAY, account="quiet", likes=3)
+        self.go()
+        self.later()
+        self.assertIn("No change", self.go())
+
     def test_instagram_grid_is_not_in_order(self):
         """主页的格子可以自己排：一页里还有新的就接着翻，不会看到一条老的就停。"""
         self.list("[Instagram accounts]\nstarbucks\n")

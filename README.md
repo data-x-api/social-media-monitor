@@ -132,6 +132,7 @@ https://www.douyin.com/user/…
 
 - 每次运行，每个关键词和账号都从最新一条往回看，不从上次停下的那页接着翻。6 小时内刚查完的不重查，会写明。
 - **新发**：以前没见过，而且发布时间晚于上次查完这个对象的时间。置顶也照这个判。
+- **列表会晚**：X、Instagram 的账号列表有时晚一两个小时。拿到的和上次是同一份，日报会写明，不写成没有变化；还没出现的新帖，下次再报。单独盯的作品每次单查，没有这个问题。
 - **补录**：上次查完之前发的，这次才第一次看到。单独列，不混进新发。你开始盯之前就有的老内容，看到了只记下来，不报。平台没给发布时间的单独列。
 - **账号查全了**：从新到旧，翻到上次查完的时间再往前一天。
 - **关键词接上了上次**：搜索按最新排，翻到上次查完的时间再往前两小时。没接上之前搜索就给完了，写“搜索给的 15 条都看了”。
@@ -246,30 +247,37 @@ Instagram, YouTube and Kuaishou search do not list posts by time, so they cannot
 
 ### What the report looks like
 
-A real run on the evening of December 24, 2026, four minutes after the one before it; run once a day, it says “in 24 hours”. The list had eight accounts of four news outlets on TikTok, Instagram, YouTube and X, and two Starbucks videos. It took about two minutes and $0.055.
+A real run on the evening of December 24, 2026, 54 minutes after the one before it; run once a day, it says “in 24 hours”. The list had accounts and posts of Starbucks, Dunkin’ and CNN and two keywords. It cost $0.0273.
 
 ```text
-Competitor watch Dec 24 20:04
+Competitor watch Dec 24 20:36
 
-Look at first: “Heavy rain and wind head for the Northeast after winter storm slams the Midwest…” views 41,153 → 210,977 in 4 minutes. In all: 1 new, 1 growing fast, 1 found late. Checked: every account read in full, every post found.
+Nothing big. 8 new. Checked: every account read in full, every keyword read back to the last check, every post found.
 
-This run cost $0.055. This month: $0.442 of $0.8.
+This run cost $0.0273. This month: $0.1458 of $1.
+
+TikTok · post “five iconic dance and cheer teams. one road to Na…”
+
+Posts you follow
+- five iconic dance and cheer teams. one road to Nationals. we're fueling their j… | likes 57,644 → 58,098, comments 478 → 480, saves 2,260 → 2,281, views 4,473,542 → 4,476,030 in 54 minutes
+
+Instagram · post “five iconic dance and cheer teams. one road to Na…”
+
+Posts you follow
+- five iconic dance and cheer teams. one road to Nationals. we’re fueling their j… | likes 107,855 → 108,113, comments 775 → 781 in 54 minutes
+
+YouTube · post “The Road to Nationals | Episode One”
+
+Posts you follow
+- The Road to Nationals | Episode One | views 133,127 → 135,381 in 54 minutes
 
 X · account “CNN”
 
 New
 - Dec 24 20:02 A wave of homeowners are about to see their mortgage payments jump. Here’s why:… | 10 likes, 0 comments, 0 saves, 3 reposts, 16,861 views
-
-Growing fast
-- Heavy rain and wind head for the Northeast after winter storm slams the Midwest… | views 41,153 → 210,977 in 4 minutes
-
-TikTok · post “five iconic dance and cheer teams. one road to Na…”
-
-Posts you follow
-- five iconic dance and cheer teams. one road to Nationals. we're fueling their j… | Starbucks | likes 57,786 → 57,820, saves 2,265 → 2,268, views 4,474,353 → 4,474,541 in 4 minutes
 ```
 
-Shortened: links, the one post found late and the closing list of what was checked are left out.
+Shortened: links, the seven keyword finds and the closing list of what was checked are left out. The TikTok, Instagram and YouTube numbers were checked against the posts’ own pages two minutes later.
 
 ### Set it up
 
@@ -378,6 +386,7 @@ An account that posts a lot takes more pages, and each page is a call. `run` doe
 - **New**: not seen before, and published after the last finished check of that account or keyword. Every run reads from the newest post back to the last check, so a day you missed is covered.
 - **Found late**: published before the last check but seen for the first time now. Listed apart, not mixed with new posts.
 - **Not finished**: the page limit was reached first, or the platform left something out. It is never written as "no change"; the report says how far back it read and about how many pages it would take.
+- **Lists that lag**: an account's list on X or Instagram can be an hour or two behind. If it is the same copy as last time, the report says so instead of "no change", and later posts come in the next report. Posts you follow are looked up one by one and do not have this problem.
 - **Growing fast**: likes, comments, saves, shares or views up by at least 100 and by at least 50% since the last run. Views need 100 times as many, 10,000. Both numbers are settings: `growing fast from`, `growing fast from percent`.
 - **Keywords** come from the platform's own search, which does not hold every post and may differ a little from one search to the next. To catch more, add a second wording of the same thing on its own line.
 
