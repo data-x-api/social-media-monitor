@@ -1088,12 +1088,18 @@ CHANNELS = {"飞书": ("FEISHU_WEBHOOK", feishu), "企业微信": ("WECOM_WEBHOO
 
 
 def load_env(path):
-    """定时任务里没有平时终端的环境变量，所以也读同目录的 .env；已经设好的环境变量优先。"""
+    """定时任务里没有平时终端的环境变量，所以也读名单旁边的 .env；已经设好的环境变量优先。"""
     if path.exists():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
             name, equals, value = line.strip().removeprefix("export ").partition("=")
             if equals and not name.startswith("#") and value.strip():
                 os.environ.setdefault(name.strip(), value.strip().strip("'\""))
+    if not os.environ.get("DATAXAPI_API_KEY"):  # 用 npx dataxapi login 登录过的，Key 存在这个文件里
+        try:
+            login = Path(os.environ.get("DATAXAPI_CONFIG") or Path.home() / ".config" / "dataxapi" / "config.json")
+            os.environ["DATAXAPI_API_KEY"] = str(json.loads(login.read_text(encoding="utf-8")).get("api_key") or "")
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 def main(argv=None):

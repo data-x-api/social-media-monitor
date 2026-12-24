@@ -46,7 +46,7 @@ FOUND = {
         ("喜茶", True), ("喜茶(华南)", True), ("喜茶（华东）", True), ("喜茶（华北）", True), ("喜茶(华中)", True), ("喜茶官方客服", True), ("喜茶", False),
         ("喜茶英国heyteauk", True), ("喜茶（华西）", True), ("喜茶", False), ("喜茶美国heyteausa", True), ("喜茶", False)), 1)],
 }
-NAMES = ("DATAXAPI_API_KEY", "FEISHU_WEBHOOK", "FEISHU_SECRET", "WECOM_WEBHOOK", "DINGTALK_WEBHOOK", "DINGTALK_SECRET")
+NAMES = ("DATAXAPI_API_KEY", "DATAXAPI_CONFIG", "FEISHU_WEBHOOK", "FEISHU_SECRET", "WECOM_WEBHOOK", "DINGTALK_WEBHOOK", "DINGTALK_SECRET")
 
 
 def iso(at):
@@ -229,7 +229,7 @@ class Case(unittest.TestCase):
         self.fake, self.folder = Fake(), tempfile.TemporaryDirectory()
         self.dir, self.saved = Path(self.folder.name), {k: getattr(monitor, k) for k in ("now", "http", "BASE", "sqlite3", "time")}
         self.env = {k: os.environ.pop(k, None) for k in NAMES}
-        os.environ["DATAXAPI_API_KEY"] = "dx_test"
+        os.environ["DATAXAPI_API_KEY"], os.environ["DATAXAPI_CONFIG"] = "dx_test", str(self.dir / "login.json")
         monitor.sqlite3 = quick(sqlite3.connect)
         monitor.now, monitor.http = lambda: self.fake.now, self.fake.http
         monitor.time = type("shim", (), {"sleep": staticmethod(lambda seconds: None)})
@@ -725,6 +725,11 @@ class Money(Case):
             self.go()
         self.assertIn("还没设 Key", str(stop.exception))
         self.assertEqual(self.fake.charged, 0)
+        (self.dir / "login.json").write_text('{"api_key": "dx_test"}', encoding="utf-8")  # npx dataxapi login 存的
+        os.environ.pop("DATAXAPI_API_KEY", None)
+        self.fake.fault, self.fake.balance = None, Decimal(1)
+        self.go()
+        self.assertGreater(self.fake.charged, 0)
 
     def test_answer_never_came_then_fetched_with_the_same_number(self):
         self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
