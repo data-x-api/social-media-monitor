@@ -786,11 +786,29 @@ class Money(Case):
         self.assertEqual(len(self.fake.pushed), 3)
         (_, card), (_, wecom), (url, ding) = self.fake.pushed
         self.assertTrue(card["sign"] and "&sign=" in url)
-        for text in (card["card"]["body"]["elements"][0]["content"], wecom["markdown"]["content"], ding["markdown"]["text"]):
+        for text in ("\n".join(x["content"] for x in card["card"]["body"]["elements"]), wecom["markdown"]["content"], ding["markdown"]["text"]):
             self.assertIn("同行早报", text)
             self.assertIn("这次花了 $0.02", text)
-            self.assertIn("完整的在本地日报里", text)
+            self.assertRegex(text, r"还有 \d+ 条，在本地日报里")
             self.assertNotIn("<@", text)
+
+    def test_a_hot_word_does_not_push_the_rest_out(self):
+        """一个热词几十条，群里只留最热的几条、写明还有几条，后面的对象和花费照样看得到。"""
+        self.list("[小红书 关键词]\n咖啡\n奶茶\n")
+        self.go()
+        os.environ["WECOM_WEBHOOK"] = "https://hook.example/WECOM?x=1"
+        for i in range(40):
+            self.fake.post("小红书", f"n{i}", T0 + HOUR + i, title=f"第{i}条" + "长" * 40, words=["咖啡"], likes=900 if i == 3 else 0)
+        self.fake.post("小红书", "m0", T0 + HOUR, title="后面这个词的新内容", words=["奶茶"])
+        self.fake.page = 60
+        self.later()
+        report = self.go()
+        text = self.fake.pushed[-1][1]["markdown"]["content"]
+        self.assertIn("第3条", text.split("关键词「咖啡」", 2)[-1])
+        self.assertIn("后面这个词的新内容", text)
+        self.assertRegex(text, r"还有 3[0-9] 条，在本地日报里")
+        self.assertIn("第39条", report)
+        self.assertLessEqual(len(text.encode()), 4000)
 
     def test_over_the_wire(self):
         """真走一遍 HTTP：GET、请求头、报错状态码、断开的连接；账户只许同时两个，就只同时查两个。"""

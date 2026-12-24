@@ -29,6 +29,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import datetime
 from decimal import Decimal
 from http.client import HTTPException
+from itertools import groupby
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote_plus, urlencode
@@ -810,6 +811,7 @@ class Monitor:
         rank, blocks = {obj: i for i, obj in enumerate(labels)}, {obj: {} for obj in labels}
         changes = {(r["platform"], r["id"]): r for r in self.all("select * from changes where run=?", run)}
         news, rises, tally, rows = [], [], dict.fromkeys(("新发", "涨得快", "改了标题", "补录", "时间不明"), 0), []
+        heat = {}  # 日报里的一行 -> 多热。群里放不下全部时，先留热的
 
         def show(platform, m, value):
             wechat = (platform, m) == ("公众号", "views")
@@ -835,27 +837,30 @@ class Monitor:
             moved = lambda some: "，".join(f"{show(platform, m, a)} → {show(platform, m, b).split(' ', 1)[1]}" for m, a, b, _ in some)
             kinds = []
 
-            def add(kind, line):
+            def add(kind, line, hot=0):
                 block.setdefault(kind, []).append(line)
+                heat[line] = hot
                 if kind in tally:
                     tally[kind] += 1
                     kinds.append(kind)
 
+            acts = [(m, stats[m]) for m in ("likes", "comments", "favorites", "shares") if stats and stats[m]]
+            hot = sum(n for _, n in acts)
             if post["run"] == run and post["kind"] != "起点":
                 also = "｜也在 " + "、".join(labels[o] for o in found[1:]) if len(found) > 1 else ""
-                add(post["kind"], f"- {clock(post['published'])} {link}{'｜' + numbers if numbers else ''}{also}")
+                add(post["kind"], f"- {clock(post['published'])} {link}{'｜' + numbers if numbers else ''}{also}", hot)
                 if post["kind"] == "新发" and post["focus"]:
-                    acts = [(m, stats[m]) for m in ("likes", "comments", "favorites", "shares") if stats and stats[m]]
                     told = " ".join(show(platform, m, n) for m, n in acts)
-                    news.append((any(o in self.focus for o in found), sum(n for _, n in acts), post["published"], labels[found[0]], f"《{title}》" + (f"（{told}）" if told else "")))
+                    news.append((any(o in self.focus for o in found), hot, post["published"], labels[found[0]], f"《{title}》" + (f"（{told}）" if told else "")))
             fast = [x for x in moves if x[2] - x[1] >= max(1, self.settings["涨得快至少涨"]) and (x[2] - x[1]) * 100 >= x[1] * self.settings["涨得快至少涨百分之"]]
             if fast:
-                add("涨得快", f"- {link}｜{span(fast[0][3])}里 {moved(fast)}")
-                rises.append((max(b - a for _, a, b, _ in fast), f"《{title}》{span(fast[0][3])}里{moved(fast[:1])}"))
+                most = max(b - a for _, a, b, _ in fast)
+                add("涨得快", f"- {link}｜{span(fast[0][3])}里 {moved(fast)}", most)
+                rises.append((most, f"《{title}》{span(fast[0][3])}里{moved(fast[:1])}"))
             if (platform, pid) in changes:
-                add("改了标题", f"- {link}｜原来叫《{clean(changes[platform, pid]['old'])}》")
+                add("改了标题", f"- {link}｜原来叫《{clean(changes[platform, pid]['old'])}》", hot)
             if post["extra"] == run and platform == "公众号" and stats:
-                add("重点文章的阅读数", f"- {link}｜发出 {span(stats['at'] - post['published'])}｜{numbers}")
+                add("重点文章的阅读数", f"- {link}｜发出 {span(stats['at'] - post['published'])}｜{numbers}", hot)
             for obj in found:
                 if split(obj)[1] == "作品":
                     blocks[obj]["盯着的作品"] = [f"- {link}｜" + (
@@ -933,7 +938,7 @@ class Monitor:
         csv.writer(sheet).writerows([
             ["情况", "平台", "盯法", "对象", "发布时间", "标题", "作者", "赞", "评论", "收藏", "转发", "播放或阅读", "赞比上次多", "隔几小时", "链接"],
             *(["'" + v if isinstance(v, str) and v.startswith(tuple("=+-@")) else v for v in row] for row in rows)])
-        return markdown.strip() + "\n", json.dumps({"title": title, "head": f"**{head}**", "body": body, "tail": [*tail, cost]}, ensure_ascii=False), sheet.getvalue()
+        return markdown.strip() + "\n", json.dumps({"title": title, "head": f"**{head}**", "body": [[line, heat.get(line)] for line in body], "tail": [*tail, cost]}, ensure_ascii=False), sheet.getvalue()
 
     # ---- 推送 ----------------------------------------------------------------
 
@@ -1027,24 +1032,37 @@ class Monitor:
 
 
 def fit(message, size, gap="\n"):
-    """按群里的长度上限裁：开头、没查完的和花费优先留，中间放得下多少放多少。"""
+    """按群里的长度上限裁：开头、没查完的和花费优先留；中间每一类先留最热的 8 条，还放不下就 5、3、1 条，不让一个热词把后面的挤掉。"""
     lines = [message["title"], message["head"], *(line for part in message["tail"][:-1] for line in part.splitlines()), message["tail"][-1]]
     size -= 100
     while len(gap.join(lines).encode()) > size and len(lines) > 3:
         lines.pop(-2)
-    room, body = size - len(gap.join(lines).encode()), []
-    for line in message["body"]:
+    room = size - len(gap.join(lines).encode())
+    for most in (8, 5, 3, 1):
+        body = []
+        for listed, group in groupby(message["body"], key=lambda x: x[1] is not None):
+            group = list(group)
+            kept = sorted(sorted(range(len(group)), key=lambda i: -group[i][1])[:most]) if listed else range(len(group))
+            body += [group[i][0] for i in kept]
+            body += [f"- 还有 {len(group) - len(kept)} 条，在本地日报里"] if len(kept) < len(group) else []
+        if len(gap.join(["", *body]).encode()) <= room:
+            return gap.join(lines[:2] + body + lines[2:])
+    short = []
+    for line in body:
         room -= len((line + gap).encode())
         if room < 0:
-            body.append("……还有，完整的在本地日报里")
+            short.append("……还有，完整的在本地日报里")
             break
-        body.append(line)
-    return gap.join(lines[:2] + body + lines[2:])
+        short.append(line)
+    return gap.join(lines[:2] + short + lines[2:])
 
 
 def feishu(hook, message):
+    # 标题在卡片顶上，正文不再写一遍；机器人按“关键词”放行的，看的是正文，所以“同行早报”留在最后一行。
+    # 最后一行单独一段，跟在列表后面会被并进最后一条
+    text, cost = fit(message, 9000).split("\n", 1)[1].rsplit("\n", 1)
     card = {"schema": "2.0", "header": {"title": {"tag": "plain_text", "content": message["title"]}, "template": "blue"},
-            "body": {"elements": [{"tag": "markdown", "content": fit(message, 9000)}]}}
+            "body": {"elements": [{"tag": "markdown", "content": part} for part in (text, f"同行早报：{cost}")]}}
     body = {"msg_type": "interactive", "card": card}
     secret = os.environ.get("FEISHU_SECRET")
     if secret:
