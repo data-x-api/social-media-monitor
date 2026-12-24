@@ -7,7 +7,9 @@ import os
 import random
 import re
 import runpy
+import shlex
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -1201,6 +1203,44 @@ class Money(Case):
         self.assertIn("没有等着推的日报", self.go(command="push"))  # 说过一次就不再说
         self.assertEqual(self.code, 0)
         self.assertTrue((self.dir / "data/reports/2026-12-21_0800.md").exists())
+
+    def test_the_command_to_post_again_can_be_copied_as_it_is(self):
+        """名单在别处、路径带空格，照抄提示里的命令也补推得上，只推一次。"""
+        self.dir = self.dir / "我的 名单"
+        self.dir.mkdir()
+        self.list("[小红书 关键词]\n咖啡\n")
+        os.environ["FEISHU_WEBHOOK"] = "https://hook.example/FEISHU?x=1"
+        self.fake.hook_fault = True
+        said = self.go().split("现在就想补推：")[1].splitlines()[0]
+        words = shlex.split(said)
+        self.assertEqual(words, ["python3", sys.argv[0], "push", "--list", str(self.dir / "watchlist.txt")])
+        hook = os.environ.pop("FEISHU_WEBHOOK")
+        self.assertIn("再运行这一条就会补推：" + said, self.go(command="push"))
+        os.environ["FEISHU_WEBHOOK"], self.fake.hook_fault = hook, None
+        self.later(71.9)
+        for posted in ("没推的都推完了，共 1 条", "没有等着推的日报"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(monitor.main(words[2:]), 0)
+            self.assertIn(posted, out.getvalue())
+        self.assertEqual(len(self.fake.pushed), 1)
+        self.assertEqual(shlex.split(monitor.push_by_hand(None)), ["python3", sys.argv[0], "push"])  # 没给名单就不写
+
+    def test_an_answer_cut_short_costs_what_it_says(self):
+        """内容缺了但写着扣多少，按写着的记；连扣多少都没写，才按上限记。"""
+        whole = monitor.http
+        for says, cost in (("0.01", "0.01"), (None, "0.02"), ("NaN", "0.02")):
+            def cut(url, *args, **more):
+                status, raw = whole(url, *args, **more)
+                body = json.loads(raw)
+                if "page" in body:
+                    del body["page"]
+                    body["meta"]["billing"] = {"amount": says} if says else {}
+                return status, json.dumps(body).encode()
+            with self.subTest(says=says), tempfile.TemporaryDirectory() as folder:
+                self.dir, monitor.http = Path(folder), cut
+                self.list("[小红书 关键词]\n咖啡\n")
+                self.assertIn(f"这次花了 ${cost}。", self.go())
+                self.assertEqual(self.sql("select state, charged, reserve from calls"), [("failed", cost, "0.02")])
 
     def test_what_is_sent_and_kept_is_said_and_unanswered_money_is_apart(self):
         self.fake.post("小红书", "a0", T0 - HOUR, words=["咖啡"])

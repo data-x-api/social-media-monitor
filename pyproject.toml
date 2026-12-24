@@ -1,0 +1,82 @@
+# The PyPI package: the same file as in this folder, with a command of its own.
+[build-system]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=24.1"]
+build-backend = "hatchling.build"
+
+[project]
+name = "social-media-monitor"
+version = "1.0.0"
+description = "小红书、抖音、公众号、视频号、B站、快手、微博竞品监控：盯同行账号、关键词和单条作品，新发的、涨得快的每天写成日报，推到飞书、企业微信、钉钉。Competitor monitoring on TikTok, Instagram, YouTube and X: new and fast-growing posts, daily, in Slack or Discord, no login."
+dynamic = ["readme"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "DataXAPI (Aurevant LLC)", email = "support@dataxapi.com" }]
+keywords = ["竞品监控", "小红书监控", "抖音监控", "公众号监控", "关键词监控", "飞书机器人", "social media monitoring", "competitor monitoring", "tiktok monitor", "instagram", "youtube", "twitter", "slack", "discord", "dataxapi"]
+requires-python = ">=3.9"
+# Standard library only.
+dependencies = []
+classifiers = [
+  "Environment :: Console",
+  "Natural Language :: Chinese (Simplified)",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3 :: Only",
+]
+
+[project.scripts]
+social-media-monitor = "social_media_monitor:main"
+
+[project.urls]
+Homepage = "https://dataxapi.com/zh/?ref=pypi-social-media-monitor"
+Documentation = "https://dataxapi.com/zh/apis/?ref=pypi-social-media-monitor"
+Source = "https://github.com/data-x-api/social-media-monitor"
+Issues = "https://github.com/data-x-api/social-media-monitor/issues"
+Pricing = "https://dataxapi.com/pricing/?ref=pypi-social-media-monitor"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["LICENSE", "README.md", "monitor.py"]
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.force-include]
+"monitor.py" = "social_media_monitor/__init__.py"
+
+# The page on PyPI is the README with the installed command in place of the file, and links that work from there.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\(#([^)\s]+)\)'
+replacement = '](https://github.com/data-x-api/social-media-monitor#\1)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((?!https?://|mailto:)([^)\s]+)\)'
+replacement = '](https://github.com/data-x-api/social-media-monitor/blob/main/\1)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\b(ref|button)=gh-social-media-monitor'
+replacement = '\1=pypi-social-media-monitor'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'git clone https://github\.com/data\-x\-api/social\-media\-monitor && cd social-media-monitor'
+replacement = 'pipx install social-media-monitor'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = ''''\$\(command -v python3\)' monitor\.py'''
+replacement = ''''$(command -v social-media-monitor)''''
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\b(python3|py) monitor\.py'
+replacement = 'social-media-monitor'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'cp examples/(\w+)\.txt watchlist\.txt'
+replacement = 'curl -o watchlist.txt https://raw.githubusercontent.com/data-x-api/social-media-monitor/main/examples/\1.txt'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = 'cp \.env\.example \.env'
+replacement = 'echo "DATAXAPI_API_KEY=dx_..." >> .env'
