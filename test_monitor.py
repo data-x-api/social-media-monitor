@@ -1134,6 +1134,24 @@ class Money(Case):
         self.assertIn("6 小时内刚查过，没重查", self.go())
         self.assertEqual(self.fake.charged, charged)
 
+    def test_a_run_that_missed_something_does_not_exit_as_done(self):
+        """没设推送、只看退出码的定时任务，也要知道没查齐。"""
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n茶\n")
+        self.assertEqual((self.go().count("没查完"), self.code), (0, 0))
+        self.later()
+        self.fake.fault = lambda url: "lost" if "%E8%8C%B6" in url else None  # 茶：一直没等到回答
+        self.assertIn("有 1 个没查完", self.go())
+        self.assertEqual(self.code, 1)
+        self.fake.fault = None
+        self.later()
+        self.go()
+        self.assertEqual(self.code, 0)
+        self.later()
+        self.list("[小红书 关键词]\n咖啡\n[小红书 作品]\n不是链接\n")
+        self.assertIn("还没对上", self.go())
+        self.assertEqual(self.code, 1)
+
     def test_no_second_charge_when_run_twice(self):
         self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
         self.list("[小红书 关键词]\n咖啡\n")
