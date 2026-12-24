@@ -27,7 +27,13 @@ PRICES = {"xiaohongshu.notes.search": "0.02", "xiaohongshu.users.notes.list": "0
           "xiaohongshu.notes.get": "0.02", "douyin.videos.search": "0.02", "douyin.users.videos.list": "0.002", "douyin.users.search": "0.002",
           "douyin.users.get": "0.002", "douyin.videos.get": "0.002", "douyin.videos.metrics": "0.002", "wechat.posts.search": "0.02",
           "wechat_mp.accounts.articles.list": "0.02", "wechat.accounts.search": "0.02", "wechat_mp.articles.get": "0.02", "wechat_mp.articles.metrics": "0.02"}
-PLATFORM = {"xiaohongshu": "小红书", "douyin": "抖音", "wechat": "公众号", "wechat_mp": "公众号"}
+PLATFORM = {"xiaohongshu": "小红书", "douyin": "抖音", "wechat": "公众号", "wechat_mp": "公众号", "wechat_channels": "视频号", "bilibili": "B站",
+            "kuaishou": "快手", "weibo": "微博", "tiktok": "TikTok", "instagram": "Instagram", "youtube": "YouTube", "x": "X"}
+# 2026-12-24 每个接口真返回过的一条，去掉了普通用户的内容；假服务端照它有的字段回答。单价也是那天的
+SHAPES = json.loads((Path(__file__).parent / "test_shapes.json").read_text(encoding="utf-8"))
+PRICES.update({name.split()[0]: "0.002" for name in SHAPES}, **{
+    "wechat_channels.videos.search": "0.02", "wechat_channels.users.videos.list": "0.02", "wechat_channels.users.search": "0.06", "wechat_channels.videos.get": "0.02",
+    "kuaishou.users.videos.list": "0.02", "kuaishou.users.search": "0.02", "youtube.videos.get": "0.001", "x.posts.get": "0.0003"})
 T0 = datetime(2026, 12, 20, 8, 0).timestamp()
 # 2026-12-24 08:06 真查一次，每条是几分钟前发的，按返回的先后；小红书一页 20 条
 REAL = {
@@ -46,7 +52,7 @@ FOUND = {
         ("喜茶", True), ("喜茶(华南)", True), ("喜茶（华东）", True), ("喜茶（华北）", True), ("喜茶(华中)", True), ("喜茶官方客服", True), ("喜茶", False),
         ("喜茶英国heyteauk", True), ("喜茶（华西）", True), ("喜茶", False), ("喜茶美国heyteausa", True), ("喜茶", False)), 1)],
 }
-NAMES = ("DATAXAPI_API_KEY", "DATAXAPI_CONFIG", "FEISHU_WEBHOOK", "FEISHU_SECRET", "WECOM_WEBHOOK", "DINGTALK_WEBHOOK", "DINGTALK_SECRET")
+NAMES = ("DATAXAPI_API_KEY", "DATAXAPI_CONFIG", "FEISHU_WEBHOOK", "FEISHU_SECRET", "WECOM_WEBHOOK", "DINGTALK_WEBHOOK", "DINGTALK_SECRET", "SLACK_WEBHOOK", "DISCORD_WEBHOOK")
 
 
 def iso(at):
@@ -79,7 +85,7 @@ class Fake:
 
     def post(self, platform, pid, at, title=None, words=(), account=None, likes=10, pinned=False, dated=True, **more):
         url = {"公众号": f"http://mp.weixin.qq.com/s?__biz=B&mid={pid}&idx=1&sn=x", "小红书": f"https://www.xiaohongshu.com/discovery/item/{pid}?xsec_token=t",
-               "抖音": f"https://www.douyin.com/video/{pid}"}[platform]
+               "抖音": f"https://www.douyin.com/video/{pid}"}.get(platform, f"https://example.com/{pid}")
         self.posts[platform, pid] = {"id": pid, "at": at, "title": title or f"帖子{pid}", "words": words, "account": account, "likes": likes,
                                      "pinned": pinned, "dated": dated, "url": url, "views": 1000, "made": self.now, **more}
         return pid
@@ -124,6 +130,16 @@ class Fake:
     def item(self, endpoint, p):
         likes = p["likes"](self.now) if callable(p["likes"]) else p["likes"]
         metrics = {"likes": likes, "comments": 2} if likes is not None else {"likes": None}
+        shape = SHAPES.get(endpoint + " short" * bool(p.get("short_video"))) or SHAPES.get(endpoint)
+        if shape:  # 新加的平台：有哪些字段，全照真返回的来
+            out = json.loads(json.dumps(shape))
+            told = {"id": "export/" + str(uuid.uuid4()) if endpoint == "wechat_channels.videos.search" else p["id"], "url": p["url"], "title": p["title"], "text": p["title"],
+                    "published_at": iso(p["at"]) if p["dated"] else None, "is_pinned": p["pinned"]}
+            out.update({k: v for k, v in told.items() if k in out})
+            if "author" in out:
+                out["author"].update({k: p["account"] if k != "name" else f"号{p['account']}" for k in ("id", "username", "name") if k in out["author"]})
+            out["metrics"].update({k: v for k, v in {"likes": likes, "comments": 2, "favorites": 4, "shares": p.get("shares", 3), "reposts": 3, "views": p["views"]}.items() if out["metrics"].get(k) is not None})
+            return out
         if endpoint.endswith("metrics"):
             return {"id": p["id"], "metrics": {"likes": likes, "views": p["views"]}}
         out = {"id": p["id"], "url": p["url"], "title": p["title"], "published_at": iso(p["at"] if p["dated"] else None),
@@ -157,13 +173,15 @@ class Fake:
                 return fail(410, "cursor_expired")
             rows, start = cursor["rows"], cursor["start"]
         elif "query" in params:
-            assert params["sort"] == "latest"
-            day = params["published_within"] == "day"
-            assert not day or platform == "抖音"
+            assert params.get("sort") == "latest" or platform == "微博"
+            day = params.get("published_within") == "day"
+            assert not day or platform in ("抖音", "TikTok")
             rows = sorted((p for p in mine if params["query"] in p["words"] and p["at"] > self.now - (1 if day else 7) * DAY and (day or not p.get("only_day"))),
                           key=lambda p: p.get("rank", -p["at"]))
         else:
-            rows = sorted((p for p in mine if p["account"] == params["id"]), key=lambda p: (not p["pinned"], -p["at"]))
+            who = params.get("id") or params["username"]
+            rows = sorted((p for p in mine if p["account"] == who and params.get("type") in (None, "short" if p.get("short_video") else "video")),
+                          key=lambda p: (not p["pinned"], p.get("rank", -p["at"])))
         page, more = rows[start:start + self.page], len(rows) > start + self.page
         if self.shuffle and "query" in params:  # 真的搜索也这样：同一页里前后差几小时，偶尔夹一条老的，但一页比一页旧
             if more and self.shuffle.random() < 0.3:
@@ -195,10 +213,15 @@ class Fake:
             if self.hook_fault:
                 raise OSError("群机器人连不上")
             body = json.loads(data)
-            size = len(json.dumps(body.get("card") or body["markdown"]).encode()) if "card" in body else len(body["markdown"].get("content", "").encode())
-            assert size < (20000 if "card" in body else 4096)
+            if "embeds" in body:
+                assert len(body["embeds"][0]["description"]) <= 4096 and len(body["embeds"][0]["title"]) <= 256
+            elif "text" in body:
+                assert len(body["text"]) <= 4000
+            else:
+                size = len(json.dumps(body.get("card") or body["markdown"]).encode()) if "card" in body else len(body["markdown"].get("content", "").encode())
+                assert size < (20000 if "card" in body else 4096)
             self.pushed.append((url, body))
-            return 200, b'{"code":0}' if "card" in body else b'{"errcode":0}'
+            return (204, b"") if "embeds" in body else (200, b"ok") if "text" in body else (200, b'{"code":0}' if "card" in body else b'{"errcode":0}')
         fault = self.fault(url) if self.fault else None
         if fault == "lost":
             raise OSError("没发到")
@@ -266,7 +289,7 @@ class Case(unittest.TestCase):
     def honest(self):
         """最近两趟里写了查完的：上次到这一趟开始之间的内容全在库里；作品的数字是这一趟取的。"""
         for run, started, obj, base in self.sql("select r.id, r.started, obj, o.base from checks c join runs r on r.id=c.run left join objects o using(obj)"
-                                                " where c.status='查全' and r.id>=(select max(id)-1 from runs)"):
+                                                " where c.status='查全' and c.why not like '%少给了%' and r.id>=(select max(id)-1 from runs)"):
             platform, mode, ref = obj.split("|")
             if mode == "作品":
                 at = self.sql("select at from stats where platform=? and id=? and run=?", platform, ref, run)
@@ -590,6 +613,19 @@ class Rules(Case):
         self.assertNotIn("补录", text)
         self.assertEqual(self.sql("select line from objects order by obj"), [(T0 + DAY,), (T0,)])
 
+    def test_pages_run_out_past_the_last_check(self):
+        """看过了上次查完的时刻、但多看的两小时没看完：写清差的是哪一段，不写成“没接上”又看到更早。"""
+        self.fake.page = 5
+        self.list("[设置]\n关键词最多翻几页 = 1\n[微博 关键词]\n热门词\n")
+        self.go()
+        self.later(8)
+        for i in range(30):
+            self.fake.post("微博", f"{5379589727846880 + i}", self.fake.now - i * 255 * 60, words=["热门词"])
+        text = self.go()
+        self.assertIn("翻满 1 页，看到 12-20 07:30。", text)
+        self.assertIn("之前的 2 小时也要看一遍，这段还没看完", text)
+        self.assertNotIn("还没接上", text)
+
     def test_douyin_words_are_asked_twice(self):
         """近一天和近一周给的不完全一样：两遍都查，去重；第一次只看一页。"""
         self.fake.page = 7
@@ -689,6 +725,288 @@ class Rules(Case):
             self.assertIn(said, str(stop.exception))
         (self.dir / "watchlist.txt").write_bytes("\r\n[小红书 关键词]\r\n咖啡\r\n".encode("gb18030"))
         self.assertIn("「咖啡」", self.go())
+
+
+NEW = {  # 平台: (英文, 账号编号, 作品编号)
+    "视频号": ("WeChat Channels", "v2_0600002310abc@finder", "14571826329523853431"), "B站": ("Bilibili", "1943556735", "BV1G4SszvEdV"),
+    "快手": ("Kuaishou", "917792206", "3xetiuuzk4qb3km"), "微博": ("Weibo", "5652018762", "5379589727846880"),
+    "TikTok": ("TikTok", "starbucks", "7722653498218695950"), "Instagram": ("Instagram", "starbucks", "DhTGp7rt5-5"),
+    "YouTube": ("YouTube", "starbucks", "ZoJOSmHYyTk"), "X": ("X", "starbucks", "1888733671663993010")}
+
+
+class Platforms(Case):
+    def watch(self, platform, english):
+        """一个平台能盯的都写上，返回名单和能盯几种。"""
+        name, account, work = NEW[platform]
+        heads = (("[{} keywords]", "[{} accounts]", "[{} posts]") if english else ("[{} 关键词]", "[{} 账号]", "[{} 作品]"))
+        lines = [(h.format(name if english else platform), v) for h, v, on in zip(heads, ("latte", account, work), ("搜索" in monitor.PLATFORMS[platform], 1, 1)) if on]
+        return "\n".join(f"{h}\n{v}" for h, v in lines) + "\n", len(lines)
+
+    def test_each_platform_both_languages(self):
+        """真实返回的样子：第一天当起点，第二天新发的各报一次，数字从多少到多少；英文名单出来的全是英文，换语言不丢历史。"""
+        for platform, (name, account, work) in NEW.items():
+            with self.subTest(platform):
+                self.tearDown()
+                self.setUp()
+                self.fake.post(platform, work, T0 - 2 * DAY, account="someone", title="old post", likes=lambda t: 1000 if t < T0 + HOUR else 1500)
+                self.fake.post(platform, "old1", T0 - 3 * HOUR, words=["latte"], account=account, title="before")
+                text, ways = self.watch(platform, True)
+                self.list(text)
+                first = self.go()
+                self.assertIn("First check:", first)
+                self.assertNotIn("**New**", first)
+                self.later()
+                self.fake.post(platform, "new1", self.fake.now - HOUR, words=["latte"], account=account, title="fresh post")
+                second = self.go()
+                self.assertEqual(self.part(second, "New").count("fresh post"), 1, second)
+                self.assertEqual(self.part(second, "New").count("\n"), 1)
+                self.assertIn("likes 1,000 → 1,500", self.part(second, "Posts you follow"))
+                self.assertNotIn("Not finished", second)
+                self.assertNotRegex((first + second).replace("号", ""), r"[\u4e00-\u9fff，。：（）《》｜、]")
+                self.assertEqual(len(self.sql("select * from objects")), ways)
+                self.later()
+                self.fake.post(platform, "new2", self.fake.now - HOUR, words=["latte"], account=account, title="第三天的")
+                self.list(self.watch(platform, False)[0])
+                third = self.go()
+                self.assertEqual((third.count("fresh post"), self.part(third, "新发").count("第三天的")), (0, 1), third)
+                self.assertEqual(len(self.sql("select * from objects")), ways)
+                self.honest() if platform != "视频号" else None  # 搜视频号的编号每次不同，库里用的是自己算的
+
+    def test_youtube_videos_and_shorts(self):
+        """视频和 Shorts 是两个列表，每次都看；只发 Shorts 的频道也查得全；频道编号和 @账号名都认。"""
+        self.list("[YouTube accounts]\n@Starbucks\nhttps://www.youtube.com/channel/UCj4nCgtjKJppK_IZeY8TUJg\n")
+        for i in range(7):
+            self.fake.post("YouTube", f"s{i}", T0 - i * DAY, account="starbucks", short_video=True)
+        self.assertIn("read the latest 3, the starting point", self.go())
+        self.assertEqual({c[1].get("username") or c[1].get("id") for c in self.fake.calls}, {"starbucks", "UCj4nCgtjKJppK_IZeY8TUJg"})
+        self.later()
+        self.fake.post("YouTube", "v1", T0 + HOUR, account="starbucks")
+        self.fake.post("YouTube", "s9", T0 + HOUR, account="starbucks", short_video=True)
+        text = self.go()
+        self.assertEqual([self.part(text, "New").count(f"帖子{i}]") for i in ("v1", "s9")], [1, 1])
+        self.assertIn("complete", text)
+        self.assertNotIn("Not finished", text)
+
+    def test_youtube_list_without_times(self):
+        """2026-12-24 真遇到的：频道视频列表有时整页不给发布时间。看上下是谁：在见过的上面是新发，在老的下面是早就有的。"""
+        self.fake.page = 6
+        self.list("[YouTube accounts]\n@ndtv\n")
+        for i in range(20):
+            self.fake.post("YouTube", f"o{i}", T0 - (i + 1) * 3 * HOUR, account="ndtv", dated=i > 2)
+        self.go()
+        self.later()
+        for i in range(3):
+            self.fake.post("YouTube", f"n{i}", T0 + (i + 1) * HOUR, account="ndtv", dated=False)
+        for i in range(9, 13):
+            self.fake.posts["YouTube", f"o{i}"]["dated"] = False  # 第一次没翻到的老视频，这次也没给时间
+        text = self.go()
+        self.assertEqual(sorted(re.findall(r"帖子(\w+)\]", self.part(text, "New"))), ["n0", "n1", "n2"], text)
+        self.assertNotIn("No publish time", text)
+        self.assertNotIn("Found late", text)
+        self.later()
+        for post in self.fake.posts.values():
+            post["dated"] = True
+        self.assertIn("No change", self.go())
+
+    def test_youtube_premiere(self):
+        """2026-12-24 真遇到的：预告时就在列表里、没有时间，公开后才给。公开了报一次，不当成早就有的。"""
+        self.list("[YouTube accounts]\n@ndtv\n")
+        self.fake.post("YouTube", "WRu4VYG3TGQ", T0, account="ndtv", dated=False, title="premiere")
+        self.fake.post("YouTube", "old", T0 - HOUR, account="ndtv", title="no time at first", dated=False)
+        self.fake.post("YouTube", "older", T0 - 2 * HOUR, account="ndtv")
+        self.assertNotIn("No publish time", self.go())
+        self.later()
+        for pid in ("WRu4VYG3TGQ", "old"):
+            self.fake.posts["YouTube", pid]["dated"] = True
+        self.fake.posts["YouTube", "WRu4VYG3TGQ"]["at"] = T0 + HOUR
+        self.assertEqual(re.findall(r"\[(.*?)\]\(", self.part(self.go(), "New")), ["premiere"])
+        self.later()
+        self.assertIn("No change", self.go())
+
+    def test_numbers_that_do_not_compare(self):
+        """2026-12-24 真遇到的：TikTok 同一条的分享数几分钟里 4,233 和 5,802 轮着给；YouTube 藏起来的赞数给的是 0。"""
+        self.fake.post("TikTok", "7722545448229031181", T0 - HOUR, account="starbucks", shares=4233)
+        self.fake.post("YouTube", "ZoJOSmHYyTk", T0 - HOUR, account="starbucks", likes=0)
+        self.list("[TikTok posts]\n7722545448229031181\n[YouTube posts]\nZoJOSmHYyTk\n[settings]\ngrowing fast from percent = 1\n")
+        text = self.go()
+        self.assertIn("4,233 shares", text)
+        self.assertNotIn("0 likes,", text.replace("10 likes,", ""))
+        self.later()
+        self.fake.posts["TikTok", "7722545448229031181"]["shares"] = 9000
+        self.assertNotIn("shares", self.go())
+
+    def test_weibo_emoji_is_not_an_edit(self):
+        """2026-12-24 真遇到的：同一条微博，前一次带 [亲亲]，后一次没带。改了字的照样报。"""
+        self.list("[微博 账号]\n5652018762\n")
+        self.fake.post("微博", "1", T0 - HOUR, account="5652018762", title="明天周五[亲亲]")
+        self.fake.post("微博", "2", T0 - HOUR, account="5652018762", title="明天周六[亲亲]")
+        self.go()
+        self.later()
+        self.fake.posts["微博", "1"]["title"], self.fake.posts["微博", "2"]["title"] = "明天周五", "明天周日"
+        self.assertEqual(self.part(self.go(), "改了标题").count("- "), 1)
+
+    def test_what_is_not_an_edit(self):
+        """2026-12-24 真遇到的：X 的链接这次是短的、下次是展开的；YouTube 频道列表给的标题两次不同，视频页的没变。"""
+        self.list("[X accounts]\n@Reuters\n[YouTube accounts]\n@CNN\n")
+        self.fake.post("X", "1", T0 - HOUR, account="reuters", title="WIN a card https://t.co/Y5LrzhaiCa today")
+        self.fake.post("X", "2", T0 - HOUR, account="reuters", title="Ministers stay https://t.co/Y5LrzhaiCa")
+        self.fake.post("YouTube", "EkySJvVHlIw", T0 - HOUR, account="cnn", title="Former Olympian moves to sue")
+        self.go()
+        self.later()
+        self.fake.posts["X", "1"]["title"] = "WIN a card https://www.royaldraw.com/" + "WIN-a-50-eGift-Card-" * 12 + " today"
+        self.fake.posts["X", "2"]["title"] = "Ministers go https://t.co/Y5LrzhaiCa"
+        self.fake.posts["YouTube", "EkySJvVHlIw"]["title"] = "Former Olympian fights back"
+        text = self.go()
+        self.assertEqual(self.part(text, "Title changed").count("- "), 1, text)
+        self.assertIn("was “Ministers stay", text)
+
+    def test_views_weigh_less(self):
+        """100 次播放抵 1 个赞：播放 101 → 276 不算涨得快，排先看也不会被播放数带跑。"""
+        self.list("[X accounts]\n@Reuters\n")
+        for i, (likes, views) in enumerate((((0, 0), (101, 276)), ((50, 200), (9000, 15000)), ((5, 5), (20000, 60000)))):
+            self.fake.post("X", str(i), T0 - HOUR, account="reuters", title=f"post {i}", likes=lambda t, p=likes: p[t > T0 + HOUR], views=views[0])
+        self.go()
+        self.later()
+        for i, views in enumerate((276, 15000, 60000)):
+            self.fake.posts["X", str(i)]["views"] = views
+        text = self.go()
+        self.assertEqual(set(re.findall(r"post (\d)\]", self.part(text, "Growing fast"))), {"1", "2"})
+        self.assertIn("“post 2” views 20,000 → 60,000", text)
+
+    def test_instagram_grid_is_not_in_order(self):
+        """主页的格子可以自己排：一页里还有新的就接着翻，不会看到一条老的就停。"""
+        self.list("[Instagram accounts]\nstarbucks\n")
+        for i in range(9):
+            self.fake.post("Instagram", f"o{i}", T0 - (i + 3) * DAY, account="starbucks", rank=i + 10)
+        self.go()
+        for i, rank in enumerate((1, 3, 11)):
+            self.fake.post("Instagram", f"n{i}", T0 + (i + 1) * HOUR, account="starbucks", rank=rank)
+        self.fake.post("Instagram", "moved", T0 - 40 * DAY, account="starbucks", rank=2)
+        self.later()
+        text = self.part(self.go(), "New")
+        self.assertEqual([text.count(f"帖子n{i}]") for i in range(3)], [1, 1, 1])
+        self.assertNotIn("moved", text)
+
+    def test_left_out_every_time(self):
+        """平台有一条本来就给不全：第一次不算查全；连着少就往前走，写明少了，不说“查全”，也不说“没有变化”。"""
+        self.list("[快手 账号]\n917792206\n")
+        for i in range(3):
+            self.fake.post("快手", f"3xaaaaaaaaaa{i}", T0 - (i + 1) * DAY, account="917792206")
+        for day in range(3):
+            self.fake.drop = 9
+            text = self.go()
+            if day:
+                self.assertIn("平台这次少给了 1 条，上次也是，看不出是哪条", text)
+                self.assertNotRegex(text, "查全|没查完的|[*，]没有变化")
+            else:
+                self.assertIn("有 1 个没查完", text)
+            self.later()
+        self.assertEqual(self.sql("select line from objects")[0][0], T0 + DAY)  # 第三趟推进到第二趟开始的时候
+
+    def test_left_out_twice_then_given(self):
+        """接连两次少给的是新发的那条：第三次给了，照样报出来，不会被进度越过去。"""
+        self.list("[快手 账号]\n917792206\n")
+        self.fake.page = 20
+        for i in range(12):
+            self.fake.post("快手", f"3xaaaaaaaaa{i:02}", T0 - (i + 1) * DAY, account="917792206")
+        self.go()
+        self.fake.post("快手", "3xbbbbbbbbbb", T0 + HOUR, account="917792206", rank=10 ** 6)  # 排在最后，少给的就是它
+        for day in range(2):
+            self.later(30)
+            self.fake.drop = 1
+            self.assertNotIn("3xbbbbbbbbbb", self.go())
+        self.later(30)
+        self.assertIn("帖子3xbbbbbbbbbb]", self.go())
+
+    def test_one_more_try_at_the_end(self):
+        """有一个词平台一时没给，这一趟最后再试一轮；没给的不收钱。"""
+        self.list("[X keywords]\nlatte\n[TikTok accounts]\nstarbucks\n")
+        self.fake.post("X", "1", T0 - HOUR, words=["latte"])
+        self.fake.post("TikTok", "2", T0 - HOUR, account="starbucks")
+        tries = []
+        self.fake.fault = lambda url: (tries.append(1), "refused" if len(tries) <= 2 else None)[1] if "/x/" in url else None
+        text = self.go()
+        self.assertNotIn("Not finished", text)
+        self.assertEqual(self.fake.charged, Decimal("0.004"))
+
+    def test_lines_people_paste(self):
+        for platform, mode, line, ref in (
+                ("TikTok", "账号", "@Duo.lingo", "duo.lingo"), ("TikTok", "账号", "https://www.tiktok.com/@starbucks?lang=en", "starbucks"),
+                ("TikTok", "作品", "https://www.tiktok.com/@starbucks/video/7722653498218695950?x=1", "7722653498218695950"),
+                ("Instagram", "账号", "https://www.instagram.com/Starbucks/?hl=en", "starbucks"), ("Instagram", "账号", "https://www.instagram.com/p/DhTGp7rt5-5/", None),
+                ("Instagram", "作品", "https://www.instagram.com/starbucks/reel/DhTGp7rt5-5/", "DhTGp7rt5-5"),
+                ("YouTube", "账号", "https://www.youtube.com/@Starbucks/videos", "starbucks"), ("YouTube", "账号", "UCj4nCgtjKJppK_IZeY8TUJg", "UCj4nCgtjKJppK_IZeY8TUJg"),
+                ("YouTube", "作品", "https://youtu.be/ZoJOSmHYyTk?si=abc", "ZoJOSmHYyTk"), ("YouTube", "作品", "https://www.youtube.com/watch?app=desktop&v=ZoJOSmHYyTk", "ZoJOSmHYyTk"),
+                ("YouTube", "作品", "https://www.youtube.com/shorts/HSNdGUPuH3Y", "HSNdGUPuH3Y"), ("YouTube", "作品", "-EAPBopvqrw", "-EAPBopvqrw"),
+                ("X", "账号", "https://x.com/Starbucks", "starbucks"), ("X", "账号", "https://twitter.com/Starbucks?s=20", "starbucks"),
+                ("X", "账号", "https://x.com/Starbucks/status/1888733671663993010", None), ("X", "作品", "https://x.com/Starbucks/status/1888733671663993010?s=20", "1888733671663993010"),
+                ("B站", "账号", "https://space.bilibili.com/1943556735?spm=1", "1943556735"), ("B站", "作品", "【标题】 https://www.bilibili.com/video/BV1G4SszvEdV/?a=1", "BV1G4SszvEdV"),
+                ("B站", "作品", "https://b23.tv/abc123", None), ("快手", "作品", "https://www.kuaishou.com/short-video/3xetiuuzk4qb3km?a=1", "3xetiuuzk4qb3km"),
+                ("微博", "账号", "https://weibo.com/u/5652018762", "5652018762"), ("微博", "作品", "https://m.weibo.cn/detail/5379589727846880", "5379589727846880"),
+                ("微博", "作品", "https://weibo.com/5652018762/RxouwwVkA", None), ("视频号", "作品", "https://weixin.qq.com/sph/AbCd", None)):
+            with self.subTest(line):
+                self.list("[TikTok accounts]\nstarbucks\n")
+                one = monitor.Monitor(self.dir / "watchlist.txt")
+                self.assertEqual(one.resolve(platform, mode, line)[0], ref)
+                one.close()
+
+    def test_lines_that_need_another_link(self):
+        """换不了编号的，不花钱，说清要贴什么。"""
+        self.list("[TikTok accounts]\nStarbucks Coffee\nhttps://vm.tiktok.com/ZM123/\n[Weibo accounts]\nhttps://weibo.com/starbucks\n")
+        text = self.go()
+        self.assertEqual(text.count("use the @handle or the profile link instead"), 2)
+        self.assertIn("use the profile link (weibo.com/u/number) instead", text)
+        self.assertEqual(self.fake.charged, 0)
+
+    def test_what_a_platform_cannot_do(self):
+        for heading, said in (("[Instagram keywords]", "not by keyword"), ("[YouTube 关键词]", "不能盯关键词"), ("[快手 关键词]", "不能盯关键词"), ("[Facebook accounts]", "Platforms: "),
+                              ("[settings]\nmax pages = 3", "max keyword pages")):
+            self.list(f"{heading}\nlatte\n")
+            with self.assertRaises(SystemExit) as stop:
+                self.go()
+            self.assertIn(said, str(stop.exception))
+
+    def test_settings_in_english_and_for_one_platform(self):
+        self.list("[Settings]\nMax per run = 0.3\nmax keyword pages = 2\nX max keyword pages = 4\npriority words = new drink, sale\n[X keywords]\nlatte\n[TikTok keywords]\nlatte [priority]\n")
+        settings, rows = monitor.read_list(self.dir / "watchlist.txt")
+        self.assertEqual((settings["每次最多花"], settings["重点词"], [r[3] for r in rows]), (0.3, ["new drink", "sale"], [False, True]))
+        self.assertEqual([monitor.has("new", t) for t in ("New drink", "news", "it's new!", "renew")], [True, False, True, False])
+        self.list("[设置]\n微博 关键词最多翻几页 = 30\n[微博 关键词]\n咖啡\n[X 关键词]\n咖啡\n")
+        one = monitor.Monitor(self.dir / "watchlist.txt")
+        self.assertEqual((one.limit("微博", "关键词"), one.limit("X", "关键词"), one.limit("TikTok", "关键词")), (30, 3, 4))
+        one.close()
+
+    def test_slack_and_discord(self):
+        """两家的写法不一样：链接、粗体、转义、长度；推不出去下次只补推，不重新花钱。"""
+        self.list("[TikTok accounts]\nstarbucks\n[settings]\npriority words = deal\n")
+        self.fake.post("TikTok", "0", T0 - HOUR, account="starbucks")
+        self.go()
+        self.later()
+        for i in range(25):
+            self.fake.post("TikTok", f"n{i}", self.fake.now - 60 * (i + 1), account="starbucks", title=f"deal {i} R&D <!channel> **x** " + "long " * 12, likes=i)
+        os.environ.update(SLACK_WEBHOOK="https://hooks.slack.example/T/B/x", DISCORD_WEBHOOK="https://discord.example/api/webhooks/1/x")
+        self.fake.hook_fault = True
+        self.assertIn("Could not post to Slack", self.go())
+        charged, self.fake.hook_fault = self.fake.charged, None
+        self.go(command="push")
+        self.assertEqual((self.fake.charged, len(self.fake.pushed)), (charged, 2))
+        slack, discord = (body for _, body in self.fake.pushed)
+        self.assertRegex(slack["text"], r"\A\*Competitor watch Dec 21 08:00\*\n\*Look at first: ")
+        self.assertRegex(slack["text"], r"<https://example.com/n24\|deal 24 R&amp;D ＜!channel＞ ")
+        self.assertNotRegex(slack["text"], r"\*\*|<!|\]\(")
+        self.assertRegex(discord["embeds"][0]["description"], r"\[deal 24 R&D [^\]]*\]\(https://example.com/n24\)")
+        self.assertEqual((discord["embeds"][0]["title"], discord["allowed_mentions"]), ("Competitor watch Dec 21 08:00", {"parse": []}))
+        for text in (slack["text"], discord["embeds"][0]["description"]):
+            self.assertIn("more in the saved report", text)
+            self.assertIn("This run cost", text)
+        self.fake.answer_http = lambda *a: (404, b"no_service")
+        self.fake.http = lambda url, headers=None, data=None, timeout=0: (404, b"no_service")
+        db = sqlite3.connect(self.dir / "data" / "monitor.db")
+        db.execute("update pushes set state='等'")
+        db.commit()
+        db.close()
+        monitor.http = self.fake.http
+        self.assertIn("404 no_service", self.go(command="push"))
 
 
 class Money(Case):

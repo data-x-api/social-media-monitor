@@ -1,10 +1,30 @@
-# 同行早报 social-media-monitor：每天看小红书、抖音、公众号有什么变化
+# 同行早报 social-media-monitor：每天看同行在 11 个平台上有什么变化
 
-盯关键词、盯账号、盯某几条作品涨了多少。每天跑一次，告诉你谁发了新的、哪条涨得快、谁改了标题，存成日报和 Excel 能打开的表，也能推到飞书、企业微信、钉钉。
+**[English guide](#english): watch competitors on TikTok, Instagram, YouTube and X, with reports in English posted to Slack or Discord.**
+
+盯关键词、盯账号、盯某几条作品涨了多少：小红书、抖音、公众号、视频号、B 站、快手、微博、TikTok、Instagram、YouTube、X。每天跑一次，告诉你谁发了新的、哪条涨得快、谁改了标题，存成日报和 Excel 能打开的表，也能推到飞书、企业微信、钉钉、Slack、Discord。
 
 一个 Python 文件，不用装别的包。历史存在你自己的电脑上。数据来自 [DataXAPI](https://dataxapi.com/zh/?ref=gh-social-media-monitor)，按次付费，失败不收费，不用平台账号、Cookie 或扫码。
 
-[免费拿 Key：试用最多 333 次，不用绑卡](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor) · [小红书](docs/xiaohongshu.md) · [抖音](docs/douyin.md) · [公众号](docs/wechat.md) · [English](#english)
+[免费拿 Key：试用最多 333 次，不用绑卡](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor)
+
+## 每个平台能盯什么
+
+| 平台 | 关键词 | 账号 | 单条作品 | 说明 | 示例名单 |
+|---|:-:|:-:|:-:|---|---|
+| 小红书 | ✓ | ✓ | ✓ | [怎么盯](docs/xiaohongshu.md) | [xiaohongshu.txt](examples/xiaohongshu.txt) |
+| 抖音 | ✓ | ✓ | ✓ | [怎么盯](docs/douyin.md) | [douyin.txt](examples/douyin.txt) |
+| 公众号 | ✓ | ✓ | ✓ | [怎么盯](docs/wechat.md) | [wechat.txt](examples/wechat.txt) |
+| 视频号 | ✓ | ✓ | ✓ | [怎么盯](docs/wechat-channels.md) | [wechat-channels.txt](examples/wechat-channels.txt) |
+| B 站 | ✓ | ✓ | ✓ | [怎么盯](docs/bilibili.md) | [bilibili.txt](examples/bilibili.txt) |
+| 快手 | | ✓ | ✓ | [怎么盯](docs/kuaishou.md) | [kuaishou.txt](examples/kuaishou.txt) |
+| 微博 | ✓ | ✓ | ✓ | [怎么盯](docs/weibo.md) | [weibo.txt](examples/weibo.txt) |
+| TikTok | ✓ | ✓ | ✓ | [How](docs/tiktok.md) | [tiktok.txt](examples/tiktok.txt) |
+| Instagram | | ✓ | ✓ | [How](docs/instagram.md) | [instagram.txt](examples/instagram.txt) |
+| YouTube | | ✓ | ✓ | [How](docs/youtube.md) | [youtube.txt](examples/youtube.txt) |
+| X | ✓ | ✓ | ✓ | [How](docs/x.md) | [x.txt](examples/x.txt) |
+
+快手、Instagram、YouTube 的搜索不按发布时间排，分不出哪条是新发的，所以盯账号和作品，不盯关键词。
 
 ## 早上看到的是这样
 
@@ -55,7 +75,7 @@
 
 > 把 https://github.com/data-x-api/social-media-monitor 下载到我的用户目录，读它的 README，帮我写好 watchlist.txt：小红书盯关键词［露营咖啡］，抖音盯账号［主页链接］，公众号盯［它任意一篇文章的链接］。写好先运行 `python3 monitor.py plan`，告诉我最多花多少，我同意了再运行 `python3 monitor.py run`。它要跑几分钟，查完一个打印一行；命令被掐断就马上原样再跑一次，会接着查，别加 `--again`。跑完把日报里“这次认下的账号”念给我核对。
 
-**2. 填 Key，定上限。** [拿一把 Key](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor)，自己填进 `.env` 里 `DATAXAPI_API_KEY=` 后面，不用发给 AI。上限写在 `watchlist.txt` 的 `每次最多花`、`每月最多花`，单位美元。
+**2. 填 Key，定上限。** [拿一把 Key](https://dataxapi.com/zh/signin/?button=gh-social-media-monitor)，自己填进 `.env` 里 `DATAXAPI_API_KEY=` 后面，不用发给 AI。用 `npx dataxapi login` 登录过的不用填。上限写在 `watchlist.txt` 的 `每次最多花`、`每月最多花`，单位美元。
 
 **3. 跑一次。** 第一次每个对象只看一页，把现有内容记成起点，不当成新发，同时告诉你花了多少。日报最前面写着认下的是哪几个账号，看一眼认没认错。第二次开始报变化。
 
@@ -70,7 +90,7 @@ python3 monitor.py run                                              # 跑一次
 
 ## 名单怎么写
 
-一个 `watchlist.txt`，几个平台可以写在一起。每个平台有一份能直接改的示例：[小红书](examples/xiaohongshu.txt)、[抖音](examples/douyin.txt)、[公众号](examples/wechat.txt)。
+一个 `watchlist.txt`，几个平台可以写在一起。每个平台有一份能直接改的示例，在[上面那张表](#每个平台能盯什么)里。
 
 ```text
 [设置]
@@ -91,7 +111,9 @@ https://www.douyin.com/user/…
 8.97 复制打开抖音，看看… https://v.douyin.com/…
 ```
 
-- 方括号里是“平台 盯法”。盯法三种：关键词、账号、作品。
+- 方括号里是“平台 盯法”。盯法三种：关键词、账号、作品。平台写：小红书、抖音、公众号、视频号、B站、快手、微博、TikTok、Instagram、YouTube、X。
+- TikTok、Instagram、YouTube、X 的账号写 `@账号名` 或主页链接。
+- 名单第一个方括号用中文写，日报就是中文；用英文写，日报就是英文。中途换语言，历史照样接得上。
 - 盯账号最稳妥的是贴主页链接或整段分享文案（公众号贴它任意一篇文章的链接）。也可以写名字：搜到的第一个就叫这个名字，而且没有别的同名号，或者同名里只有它有认证，才自动认下；其他情况在日报里列出候选，写明有没有认证、主体、简介、粉丝，挑一行整行贴回名单。
 - 行尾加 `[重点]`，它的新内容排在日报最前面；公众号另补一次阅读数，小红书账号另补笔记链接。
 
@@ -99,9 +121,9 @@ https://www.douyin.com/user/…
 |---|---:|---|
 | `每次最多花` | 0.5 | 跑一次最多花多少美元，到了就停并写明 |
 | `每月最多花` | 10 | 一个月最多花多少美元 |
-| `关键词最多翻几页` | 3 | 接上上次就停，用不完。热门词一天新发很多，接不上时日报会写大约要翻几页（抖音查两遍，多给一页） |
+| `关键词最多翻几页` | 3 | 接上上次就停，用不完。热门词一天新发很多，接不上时日报会写大约要翻几页（抖音、TikTok 查两遍，多给一页）。想只给一个平台调大，前面写上平台名：`微博 关键词最多翻几页 = 50` |
 | `账号最多翻几页` | 10 | 停了很多天没跑，要补的多，就会往后翻 |
-| `涨得快至少涨`、`涨得快至少涨百分之` | 100、50 | 两次之间，某个数至少多了 100，而且至少多了 50%，才算涨得快 |
+| `涨得快至少涨`、`涨得快至少涨百分之` | 100、50 | 两次之间，某个数至少多了 100，而且至少多了 50%，才算涨得快。播放要多 100 倍才算，也就是 1 万次 |
 | `重点词` | 空 | 标题或正文里有这些词的新内容，进日报开头的“先看”。一共挑 3 条：标了 `[重点]` 的在前，其余赞、评、藏、转加起来多的在前 |
 | `几小时内不重查` | 6 | 刚查完的不再查，手滑多跑一次不多花 |
 | `公众号阅读数等几小时` | 24 | 重点文章发出多久后补阅读数 |
@@ -151,6 +173,8 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 | 飞书 | `FEISHU_WEBHOOK` | 选“签名校验”就把密钥填进 `FEISHU_SECRET`；选“关键词”就填“同行早报” |
 | 企业微信 | `WECOM_WEBHOOK` | 不用设 |
 | 钉钉 | `DINGTALK_WEBHOOK` | 选“加签”就把密钥填进 `DINGTALK_SECRET`；选“关键词”就填“同行早报” |
+| Slack | `SLACK_WEBHOOK` | 不用设 |
+| Discord | `DISCORD_WEBHOOK` | 不用设 |
 
 日报先存本地再推。群里每一类先列最热的 8 条，放不下就少列几条，写明“还有几条，在本地日报里”，一个热词不会把后面的挤掉。没推成功，下次运行先补推，不重新取数；想马上补推：`python3 monitor.py push`。
 
@@ -163,13 +187,20 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 | 1 个小红书或公众号关键词，1 页到 3 页 | $0.02 到 $0.06 | $0.6 到 $1.8 |
 | 1 个抖音关键词，两遍共 2 页到 4 页 | $0.04 到 $0.08 | $1.2 到 $2.4 |
 | 1 个小红书博主或公众号，1 页 | $0.02 | $0.6 |
+| 1 个视频号关键词，1 页到 3 页 | $0.02 到 $0.06 | $0.6 到 $1.8 |
+| 1 个视频号或快手账号，1 页 | $0.02 | $0.6 |
+| 1 个 B 站、微博或 X 关键词，1 页到 3 页 | $0.002 到 $0.006 | $0.06 到 $0.18 |
+| 1 个 TikTok 关键词，两遍共 2 页到 4 页 | $0.004 到 $0.008 | $0.12 到 $0.24 |
+| 1 个 B 站、微博、TikTok 或 X 账号，1 页 | $0.002 | $0.06 |
+| 1 个 Instagram 账号，2 页 | $0.004 | $0.12 |
+| 1 个 YouTube 频道，视频和 Shorts 各 1 页 | $0.004 | $0.12 |
 | 1 个抖音账号，1 页 | $0.002 | $0.06 |
 | 1 条抖音视频的播放和赞 | $0.002 | $0.06 |
 | 1 篇小红书笔记或公众号文章的数字 | $0.02 | $0.6 |
 
 - 第一次每个对象只看 1 页；用名字或短链接的，另加一次换编号的钱，跟查 1 页一样。
 - 关键词要翻几页看它有多热。按 2026-12-24 小红书的真实结果算：“露营咖啡”翻 2 页就接上前一天；一个大品牌的名字翻 3 页只看回约 8 小时，想天天接上要翻 11 页左右，一天约 $0.22。
-- 要多久：2026-12-24 真跑一次，12 行名单、14 次请求，同时查 4 个，用了 81 秒。
+- 要多久：2026-12-24 上面那份日报，11 个对象、12 次请求，同时查 4 个，用了 66 秒。
 - `python3 monitor.py plan` 先告诉你这次最多花多少，不花钱。
 - 断线、关机、重跑，用同一个请求编号取回结果，同一次请求不会扣两次。断了半小时以内再跑，接着上次断的那一页；更久就从最新一条重新看，这几页另算钱。
 - 刚查完的 6 小时内不再查。一定要再查，加 `--again`。
@@ -185,7 +216,7 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 
 ## 加一个平台
 
-在 `monitor.py` 开头的 `PLATFORMS` 里照样子加一段：搜索、账号作品、作品详情各用哪个接口，编号长什么样。别的不用动。接口见[全部接口](https://dataxapi.com/zh/apis/?ref=gh-social-media-monitor)。
+在 `monitor.py` 开头的 `PLATFORMS` 里照样子加一段：英文叫什么，搜索、账号作品、作品详情各用哪个接口，编号长什么样。搜索不能按最新排的，就不写“搜索”，这个平台就只能盯账号和作品。接口见[全部接口](https://dataxapi.com/zh/apis/?ref=gh-social-media-monitor)。
 
 互不相关的对象最多同时查 4 个，你的账户许可的更少就按账户的来。
 
@@ -193,26 +224,181 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 
 ## English
 
-**social-media-monitor** tells you each morning what changed at the accounts, keywords and posts you follow on Xiaohongshu (RedNote), Douyin and WeChat Official Accounts: what is new, what is growing fast (from what to what, over how long), whose title changed, and what could not be checked in full and why.
+**social-media-monitor** tells you each morning what your competitors did on TikTok, Instagram, YouTube and X, and on seven Chinese platforms: who posted something new, which post is growing fast (from what to what, over how long), whose title changed, and what could not be checked in full and why.
 
-One Python file, 3.9+, standard library only. History stays in a local SQLite file. Each run writes a Markdown report and a CSV, and can post to Feishu, WeCom or DingTalk. Reports are in Chinese. Data comes from [DataXAPI](https://dataxapi.com/?ref=gh-social-media-monitor): pay per call, failed calls are not charged, no platform account or cookie needed.
+One Python file, 3.9 or later, nothing to install. The history stays in a SQLite file on your computer. Each run saves a report and a CSV, and can post to Slack, Discord, Feishu, WeCom or DingTalk. The data comes from [DataXAPI](https://dataxapi.com/?ref=gh-social-media-monitor): pay per call, failed calls are not charged, and you need no account, cookie or developer app on any of the platforms.
+
+[Get a free key: up to 333 trial calls, no card](https://dataxapi.com/signin/?button=gh-social-media-monitor)
+
+### What it can watch
+
+| Platform | Keywords | Accounts | Single posts | Notes | Example list |
+|---|:-:|:-:|:-:|---|---|
+| TikTok | ✓ | ✓ | ✓ | [TikTok](docs/tiktok.md) | [tiktok.txt](examples/tiktok.txt) |
+| Instagram | | ✓ | ✓ | [Instagram](docs/instagram.md) | [instagram.txt](examples/instagram.txt) |
+| YouTube, videos and Shorts | | ✓ | ✓ | [YouTube](docs/youtube.md) | [youtube.txt](examples/youtube.txt) |
+| X (Twitter) | ✓ | ✓ | ✓ | [X](docs/x.md) | [x.txt](examples/x.txt) |
+| Xiaohongshu (RedNote), Douyin, WeChat, WeChat Channels, Bilibili, Weibo | ✓ | ✓ | ✓ | [in Chinese](#每个平台能盯什么) | |
+| Kuaishou | | ✓ | ✓ | [in Chinese](docs/kuaishou.md) | |
+
+Instagram, YouTube and Kuaishou search do not list posts by time, so they cannot tell what is new. There you watch accounts and posts.
+
+### What the report looks like
+
+A real run on the evening of December 24, 2026, four minutes after the one before it; run once a day, it says “in 24 hours”. The list had eight accounts of four news outlets on TikTok, Instagram, YouTube and X, and two Starbucks videos. It took about two minutes and $0.055.
+
+```text
+Competitor watch Dec 24 20:04
+
+Look at first: “Heavy rain and wind head for the Northeast after winter storm slams the Midwest…” views 41,153 → 210,977 in 4 minutes. In all: 1 new, 1 growing fast, 1 found late. Checked: every account read in full, every post found.
+
+This run cost $0.055. This month: $0.442 of $0.8.
+
+X · account “CNN”
+
+New
+- Dec 24 20:02 A wave of homeowners are about to see their mortgage payments jump. Here’s why:… | 10 likes, 0 comments, 0 saves, 3 reposts, 16,861 views
+
+Growing fast
+- Heavy rain and wind head for the Northeast after winter storm slams the Midwest… | views 41,153 → 210,977 in 4 minutes
+
+TikTok · post “five iconic dance and cheer teams. one road to Na…”
+
+Posts you follow
+- five iconic dance and cheer teams. one road to Nationals. we're fueling their j… | Starbucks | likes 57,786 → 57,820, saves 2,265 → 2,268, views 4,474,353 → 4,474,541 in 4 minutes
+```
+
+Shortened: links, the one post found late and the closing list of what was checked are left out.
+
+### Set it up
+
+**1. Download it and make your list**
 
 ```bash
 git clone https://github.com/data-x-api/social-media-monitor && cd social-media-monitor
-cp examples/xiaohongshu.txt watchlist.txt && cp .env.example .env   # edit the list, add your key
-python3 monitor.py plan    # the most this run can cost, free
-python3 monitor.py run     # check once; the first run is the starting point
+cp examples/tiktok.txt watchlist.txt && cp .env.example .env
 ```
 
-- **Get a key**: [free trial, up to 333 calls, no card](https://dataxapi.com/signin/?button=gh-social-media-monitor). Put it in `.env` as `DATAXAPI_API_KEY`.
-- **The list**: `[小红书 关键词]`, `[抖音 账号]`, `[公众号 作品]` and so on: platform, then keyword (关键词), account (账号) or post (作品). Under each, one per line: a word, a profile or post link, a whole share text, or an account's name.
-- **New** means not seen before and published after the last finished check. Posts from before that, seen for the first time, are listed apart; posts older than your first run are only noted.
-- **Account names**: a profile link is the surest. A name is taken only when the first result has exactly that name and is the only one, or the only verified one; otherwise the report lists the candidates to choose from.
-- **Keywords** are read newest first until the last check is reached. If the page cap comes first, the report says how far back it got and about how many pages it would take.
-- **It takes a few minutes** and prints a line per item. If the command is cut off, run it again as it was: it picks up where it stopped.
-- **Spending**: a cap per run (`每次最多花`) and per month (`每月最多花`), in US dollars. The request ID is saved before each paid call, so a dropped connection or a killed run fetches the same result again and is not charged twice.
-- **Every day**: run it from cron, Task Scheduler or your AI assistant. A missed day is made up on the next run.
-- **Tests**: `python3 test_monitor.py`, offline, under a minute.
+On Windows write `copy` for `cp` and `py` for `python3`. Open `watchlist.txt` and put in your own. All platforms can go in one list:
+
+```text
+[settings]
+max per run = 0.5
+max per month = 10
+priority words = sale, launch, new
+
+[TikTok keywords]
+matcha latte
+
+[TikTok accounts]
+@starbucks
+
+[Instagram accounts]
+https://www.instagram.com/starbucks/
+
+[YouTube accounts]
+@starbucks [priority]
+
+[X keywords]
+dunkin donuts
+
+[TikTok posts]
+https://www.tiktok.com/@starbucks/video/7722545448229031181
+```
+
+- A heading is the platform, then `keywords`, `accounts` or `posts`. Under it, one per line.
+- An account is the @handle or the profile link. A post is its link.
+- `[priority]` at the end of a line, or one of your priority words in a post, puts that post first in the report.
+- The report is in the language of the first heading. Write that one in English and everything is in English.
+
+**2. Add your key**
+
+[Create a key](https://dataxapi.com/signin/?button=gh-social-media-monitor) and write it in `.env` after `DATAXAPI_API_KEY=`. If you have signed in with `npx dataxapi login`, that key is used and there is nothing to write.
+
+**3. See the price, then run**
+
+```bash
+python3 monitor.py plan    # the most this run can cost, free
+python3 monitor.py run     # check once
+```
+
+The first run only notes what is there as the starting point. From the second run on you get what changed. A run takes a few minutes and prints a line for each item as it is done. If it is cut off, run the same command again right away: within half an hour it picks up where it stopped.
+
+Or give this to Claude Code, Codex or Cursor:
+
+> Download https://github.com/data-x-api/social-media-monitor into my home folder and read the English part of its README. Write watchlist.txt for me: on TikTok watch the keyword [matcha latte] and the account [@starbucks], on Instagram the account [@starbucks]. Run `python3 monitor.py plan` first and tell me the most it can cost. When I agree, run `python3 monitor.py run`. If the command is cut off, run it again as it was, without `--again`.
+
+### Post it to Slack or Discord
+
+Create a webhook, put its address in `.env`, and every report is posted there. Leave it empty and the report is only saved.
+
+| Where | Line in `.env` | How to get the address |
+|---|---|---|
+| Slack | `SLACK_WEBHOOK` | [Incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks): create an app, turn on incoming webhooks, choose the channel |
+| Discord | `DISCORD_WEBHOOK` | Channel settings, Integrations, Webhooks, New webhook, Copy webhook URL |
+
+The message holds the most active posts of each kind and says how many more are in the saved report. If it cannot be posted, the next run posts it first, at no cost. To post it now: `python3 monitor.py push`.
+
+### Run it every day
+
+On a Mac or Linux, paste this in the `social-media-monitor` folder. It runs at 8:07 each day:
+
+```bash
+(crontab -l 2>/dev/null; echo "7 8 * * * cd '$PWD' && '$(command -v python3)' monitor.py run >> data/run.log 2>&1") | crontab -
+```
+
+On a Mac, keep the folder out of Desktop, Documents and Downloads, which scheduled tasks may not read. On Windows, with the folder in your user folder:
+
+```bat
+schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d %USERPROFILE%\social-media-monitor && py monitor.py run >> data\run.log 2>&1"
+```
+
+A missed day is made up on the next run.
+
+### What it costs
+
+Prices are read from the [live list](https://dataxapi.com/pricing/?ref=gh-social-media-monitor) on every run. At the prices of December 24, 2026, checked once a day for 30 days:
+
+| Watch | A day | A month |
+|---|---:|---:|
+| 1 TikTok or X account, 1 page | $0.002 | $0.06 |
+| 1 Instagram account, 2 pages | $0.004 | $0.12 |
+| 1 YouTube channel, videos and Shorts | $0.004 | $0.12 |
+| 1 TikTok keyword, 2 to 4 pages | $0.004 to $0.008 | $0.12 to $0.24 |
+| 1 X keyword, 1 to 3 pages | $0.002 to $0.006 | $0.06 to $0.18 |
+| 1 TikTok video or Instagram post | $0.002 | $0.06 |
+| 1 YouTube video | $0.001 | $0.03 |
+| 1 X post | $0.0003 | $0.009 |
+
+An account that posts a lot takes more pages, and each page is a call. The run stops at `max per run` and `max per month`, in US dollars, and the report says where it stopped. What was checked within 6 hours is not checked again unless you add `--again`.
+
+### How it decides
+
+- **New**: not seen before, and published after the last finished check of that account or keyword. Every run reads from the newest post back to the last check, so a day you missed is covered.
+- **Found late**: published before the last check but seen for the first time now. Listed apart, not mixed with new posts.
+- **Not finished**: the page limit was reached first, or the platform left something out. It is never written as "no change"; the report says how far back it read and about how many pages it would take.
+- **Growing fast**: likes, comments, saves, shares or views up by at least 100 and by at least 50% since the last run. Views need 100 times as many, 10,000. Both numbers are settings: `growing fast from`, `growing fast from percent`.
+- **Keywords** come from the platform's own search, which does not hold every post and may differ a little from one search to the next. To catch more, add a second wording of the same thing on its own line.
+
+| Setting | Default | What it does |
+|---|---:|---|
+| `max per run` | 0.5 | The most one run may cost, in US dollars |
+| `max per month` | 10 | The most one month may cost |
+| `max keyword pages` | 3 | Pages read for one keyword. Put a platform in front to set it for that one only: `X max keyword pages = 20` |
+| `max account pages` | 10 | Pages read for one account |
+| `skip if checked within hours` | 6 | Do not check the same thing again within this time |
+| `growing fast from`, `growing fast from percent` | 100, 50 | How much a post must gain to count as growing fast |
+| `priority words` | | New posts with these words come first, separated by commas |
+
+### Files
+
+| File | What it is |
+|---|---|
+| `watchlist.txt`, `.env` | Your list, key and webhooks. Git ignores them |
+| `data/reports/` | A report (`.md`) and a table (`.csv`, opens in Excel) for each run |
+| `data/monitor.db` | The history. Copy the whole `data/` folder when you change computers |
+
+Tests: `python3 test_monitor.py`, offline, free, about a minute.
 
 ## License
 

@@ -1,0 +1,21 @@
+# A list for X (Twitter). Copy it and edit: cp examples/x.txt watchlist.txt
+# One per line; lines that start with # are ignored. Add [priority] at the end of a line to put its new posts first in the report.
+
+[settings]
+# US dollars; the run stops when it gets there
+max per run = 0.5
+max per month = 10
+# new posts with these words also come first
+priority words = sale, launch, new
+# for X only
+X max keyword pages = 10
+
+[X keywords]
+dunkin donuts
+
+[X accounts]
+# the @handle or the profile link
+@Starbucks
+
+[X posts]
+# paste the link of a post to see how much it grows

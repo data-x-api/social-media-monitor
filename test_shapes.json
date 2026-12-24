@@ -1,0 +1,420 @@
+{
+ "wechat_channels.videos.search": {
+  "id": "…",
+  "type": "video",
+  "text": "…",
+  "published_at": "2026-12-24T08:48:13.000Z",
+  "author": {
+   "name": "…"
+  },
+  "metrics": {
+   "likes": null,
+   "favorites": null
+  }
+ },
+ "wechat_channels.users.videos.list": {
+  "id": "14571826329523853431",
+  "type": "video",
+  "text": "以茶会友，灵蛇启运！\n携手前行，共创未来！\n2025新起航！\n坚持始终创业，开启",
+  "published_at": "2025-01-17T06:57:44.000Z",
+  "author": {
+   "id": "v2_060000231003b20faec8c5e38d1bc7d3ca00ea31b0775c099af41bdef60ac3cb0eb01740a99d@finder",
+   "name": "霸王茶姬"
+  },
+  "metrics": {
+   "likes": 4,
+   "comments": 0,
+   "shares": 11,
+   "favorites": 37
+  }
+ },
+ "wechat_channels.users.search": {
+  "id": "v2_060000231003b20faec8c5e38d1bc7d3ca00ea31b0775c099af41bdef60ac3cb0eb01740a99d@finder",
+  "name": "霸王茶姬",
+  "bio": null,
+  "verified": false
+ },
+ "bilibili.videos.search": {
+  "id": "…",
+  "url": "…",
+  "type": "video",
+  "title": "…",
+  "text": "…",
+  "published_at": "2026-12-24T09:55:53.000Z",
+  "author": {
+   "id": "…",
+   "name": "…"
+  },
+  "metrics": {
+   "likes": 2156,
+   "comments": 15,
+   "favorites": 152,
+   "views": 10116
+  }
+ },
+ "bilibili.users.videos.list": {
+  "id": "BV1G4SszvEdV",
+  "url": "https://www.bilibili.com/video/BV1G4SszvEdV",
+  "type": "video",
+  "title": "❨･''⬮和Snoopy一起，暖暖过冬天❄️",
+  "text": "Snoopy史努比和朋友们来啦！\n大家哼着歌，欢呼着看烟花，热热闹闹地跳个舞～\n",
+  "published_at": "2026-12-24T03:24:54.000Z",
+  "author": {
+   "id": "1943556735",
+   "name": "CHAGEE霸王茶姬"
+  },
+  "metrics": {
+   "comments": 8,
+   "views": 2102
+  }
+ },
+ "bilibili.users.search": {
+  "id": "1943556735",
+  "name": "CHAGEE霸王茶姬",
+  "url": "https://space.bilibili.com/1943556735",
+  "metrics": {}
+ },
+ "bilibili.videos.get": {
+  "id": "BV1G4SszvEdV",
+  "url": "https://www.bilibili.com/video/BV1G4SszvEdV",
+  "type": "video",
+  "title": "❨･''⬮和Snoopy一起，暖暖过冬天❄️",
+  "text": "Snoopy史努比和朋友们来啦！\n大家哼着歌，欢呼着看烟花，热热闹闹地跳个舞～\n",
+  "published_at": "2026-12-24T03:24:54.000Z",
+  "author": {
+   "id": "1943556735",
+   "name": "CHAGEE霸王茶姬",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 29,
+   "comments": 8,
+   "shares": 3,
+   "favorites": 8,
+   "views": 2102
+  }
+ },
+ "kuaishou.users.videos.list": {
+  "id": "3xncfuupvpk9its",
+  "url": "https://www.kuaishou.com/short-video/3xncfuupvpk9its",
+  "type": "video",
+  "text": "从囤年货储鲜，到一桌团圆美食，再到一身洁净衣裳……一起打卡海尔智家大白电感恩月·",
+  "published_at": "2026-12-24T10:16:18.197Z",
+  "author": {
+   "id": "917792206",
+   "username": "newscctv",
+   "name": "央视新闻",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 1028,
+   "comments": 17,
+   "shares": 5,
+   "favorites": 3,
+   "views": 21697
+  }
+ },
+ "kuaishou.users.search": {
+  "id": "917792206",
+  "username": "newscctv",
+  "name": "央视新闻",
+  "bio": "我用心，你放心",
+  "verified": true,
+  "metrics": {}
+ },
+ "kuaishou.videos.get": {
+  "id": "3xetiuuzk4qb3km",
+  "url": "https://www.kuaishou.com/short-video/3xetiuuzk4qb3km",
+  "type": "video",
+  "text": "推开🚪，看奇妙发生...\n9月4日邀你一起推开世界的门，开启一段新旅程！\n #霸",
+  "published_at": "2026-09-01T06:29:08.255Z",
+  "author": {
+   "id": "3621727511",
+   "username": null,
+   "name": "CHAGEE霸王茶姬",
+   "verified": false
+  },
+  "metrics": {
+   "likes": 102,
+   "comments": 19,
+   "shares": 17,
+   "favorites": 8,
+   "views": 51874
+  }
+ },
+ "weibo.posts.search": {
+  "id": "…",
+  "url": "…",
+  "type": "text",
+  "text": "…",
+  "published_at": "2026-12-24T10:50:11.000Z",
+  "author": {
+   "id": "…",
+   "name": "…",
+   "verified": "…"
+  },
+  "metrics": {
+   "likes": 0,
+   "comments": 0,
+   "views": null,
+   "reposts": 0
+  }
+ },
+ "weibo.users.posts.list": {
+  "id": "5379589727846880",
+  "url": "https://weibo.com/5652018762/RxouwwVkA",
+  "type": "video",
+  "text": "冬天最幸福的事是什么呢?\n是屋里暖烘烘的，手边一杯热茶，旁边还有三五好友\n \n❨",
+  "published_at": "2026-12-24T02:00:01.000Z",
+  "author": {
+   "id": "5652018762",
+   "name": "霸王茶姬CHAGEE",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 360,
+   "comments": 267,
+   "views": 506881,
+   "reposts": 196
+  },
+  "is_pinned": true
+ },
+ "weibo.users.search": {
+  "id": "5652018762",
+  "name": "霸王茶姬CHAGEE",
+  "url": "https://weibo.com/u/5652018762"
+ },
+ "weibo.posts.get": {
+  "id": "5379589727846880",
+  "url": "https://weibo.com/5652018762/RxouwwVkA",
+  "type": "video",
+  "text": "冬天最幸福的事是什么呢?\n是屋里暖烘烘的，手边一杯热茶，旁边还有三五好友\n \n❨",
+  "published_at": "2026-12-24T02:00:01.000Z",
+  "author": {
+   "id": "5652018762",
+   "name": "霸王茶姬CHAGEE",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 360,
+   "comments": 268,
+   "views": 506898,
+   "reposts": 196
+  }
+ },
+ "tiktok.videos.search": {
+  "id": "…",
+  "url": "…",
+  "type": "video",
+  "text": "…",
+  "published_at": "2026-12-23T08:53:30.000Z",
+  "author": {
+   "id": "…",
+   "username": "…",
+   "name": "…"
+  },
+  "metrics": {
+   "likes": 136,
+   "comments": 2,
+   "shares": 28,
+   "favorites": 9,
+   "views": 3396
+  }
+ },
+ "tiktok.users.videos.list": {
+  "id": "7722653498218695950",
+  "url": "https://www.tiktok.com/@starbucks/video/7722653498218695950",
+  "type": "video",
+  "text": "step 1: drive-thru step 2: take full cre",
+  "published_at": "2026-12-24T00:00:01.000Z",
+  "author": {
+   "id": "6717391402571039749",
+   "username": "starbucks",
+   "name": "Starbucks"
+  },
+  "metrics": {
+   "likes": 1304,
+   "comments": 22,
+   "shares": 33,
+   "favorites": 34,
+   "views": 35946
+  },
+  "is_pinned": false
+ },
+ "tiktok.videos.get": {
+  "id": "7722653498218695950",
+  "url": "https://www.tiktok.com/@starbucks/video/7722653498218695950",
+  "type": "video",
+  "text": "step 1: drive-thru step 2: take full cre",
+  "published_at": "2026-12-24T00:00:01.000Z",
+  "author": {
+   "id": "6717391402571039749",
+   "username": "starbucks",
+   "name": "Starbucks"
+  },
+  "metrics": {
+   "likes": 1305,
+   "comments": 22,
+   "shares": 33,
+   "favorites": 34,
+   "views": 35963
+  }
+ },
+ "instagram.users.posts.list": {
+  "id": "DhTGp7rt5-5",
+  "url": "https://www.instagram.com/p/DhTGp7rt5-5/",
+  "type": "video",
+  "text": "five iconic dance and cheer teams. one r",
+  "published_at": "2026-12-23T17:00:44.000Z",
+  "author": {
+   "id": "1034466",
+   "username": "starbucks",
+   "name": "Starbucks",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 107711,
+   "comments": 1126
+  }
+ },
+ "instagram.posts.get": {
+  "id": "DhTGp7rt5-5",
+  "url": "https://www.instagram.com/p/DhTGp7rt5-5/",
+  "type": "video",
+  "text": "five iconic dance and cheer teams. one r",
+  "published_at": "2026-12-23T17:00:44.000Z",
+  "author": {
+   "id": "1034466",
+   "username": "starbucks",
+   "name": "Starbucks",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 107715,
+   "comments": 772,
+   "views": null
+  }
+ },
+ "youtube.channels.videos.list": {
+  "id": "ZoJOSmHYyTk",
+  "url": "https://www.youtube.com/watch?v=ZoJOSmHYyTk",
+  "type": "video",
+  "title": "The Road to Nationals | Episode One",
+  "text": "The road to Nationals starts here.\n\nWe'r",
+  "published_at": "2026-12-23T17:01:58.000Z",
+  "author": {
+   "id": "UCj4nCgtjKJppK_IZeY8TUJg",
+   "username": "starbucks",
+   "name": "Starbucks Coffee"
+  },
+  "metrics": {
+   "likes": null,
+   "views": 130966
+  }
+ },
+ "youtube.channels.videos.list short": {
+  "id": "HSNdGUPuH3Y",
+  "url": "https://www.youtube.com/watch?v=HSNdGUPuH3Y",
+  "type": "video",
+  "title": "How to \"Bake\" for a Holiday Party in Less Than 30 Seconds",
+  "text": "Full Recipe:\nStep one: drive-thru\nStep t",
+  "published_at": "2026-12-24T00:00:20.000Z",
+  "metrics": {
+   "likes": 135,
+   "comments": 2,
+   "views": 11248
+  }
+ },
+ "youtube.videos.get": {
+  "id": "ZoJOSmHYyTk",
+  "url": "https://www.youtube.com/watch?v=ZoJOSmHYyTk",
+  "type": "video",
+  "title": "The Road to Nationals | Episode One",
+  "text": "The road to Nationals starts here.\n\nWe'r",
+  "published_at": "2026-12-23T17:01:58.000Z",
+  "author": {
+   "id": "UCj4nCgtjKJppK_IZeY8TUJg",
+   "name": "Starbucks Coffee"
+  },
+  "metrics": {
+   "likes": 0,
+   "comments": 7,
+   "views": 130966
+  }
+ },
+ "x.posts.search": {
+  "id": "…",
+  "url": "…",
+  "type": "text",
+  "text": "…",
+  "published_at": "2026-12-24T10:23:41.000Z",
+  "author": {
+   "id": "…",
+   "username": "…",
+   "name": "…",
+   "verified": "…"
+  },
+  "metrics": {
+   "likes": 0,
+   "comments": 0,
+   "favorites": 0,
+   "views": 4,
+   "reposts": 0
+  }
+ },
+ "x.users.posts.list": {
+  "id": "1651254817262563333",
+  "url": "https://x.com/Starbucks/status/1651254817262563333",
+  "type": "text",
+  "text": "What's said: \"I got you coffee.\"\n\nWhat's",
+  "published_at": "2023-04-26T16:00:01.000Z",
+  "author": {
+   "id": "30973",
+   "username": "Starbucks",
+   "name": "Starbucks"
+  },
+  "metrics": {
+   "likes": 6469,
+   "comments": 5101,
+   "favorites": 286,
+   "views": 2310568,
+   "reposts": 2514
+  }
+ },
+ "x.posts.get": {
+  "id": "1888733671663993010",
+  "url": "https://x.com/Starbucks/status/1888733671663993010",
+  "type": "image",
+  "text": "If you needed a reason to look forward t",
+  "published_at": "2025-02-09T23:36:12.000Z",
+  "author": {
+   "id": "30973",
+   "username": "Starbucks",
+   "name": "Starbucks",
+   "verified": true
+  },
+  "metrics": {
+   "likes": 1385,
+   "comments": 134,
+   "favorites": 89,
+   "views": 565309,
+   "reposts": 306
+  }
+ },
+ "wechat_channels.videos.get": {
+  "id": "14571826329523853431",
+  "type": "video",
+  "text": "以茶会友，灵蛇启运！\n携手前行，共创未来！\n2025新起航！\n坚持始终创业，开启",
+  "published_at": "2025-01-17T06:57:44.000Z",
+  "author": {
+   "id": "v2_060000231003b20faec8c5e38d1bc7d3ca00ea31b0775c099af41bdef60ac3cb0eb01740a99d@finder",
+   "name": "霸王茶姬"
+  },
+  "metrics": {
+   "likes": 4,
+   "comments": 0,
+   "shares": 11,
+   "favorites": 37
+  }
+ }
+}

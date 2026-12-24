@@ -1,0 +1,19 @@
+# A list for TikTok. Copy it and edit: cp examples/tiktok.txt watchlist.txt
+# One per line; lines that start with # are ignored. Add [priority] at the end of a line to put its new posts first in the report.
+
+[settings]
+# US dollars; the run stops when it gets there
+max per run = 0.5
+max per month = 10
+# new posts with these words also come first
+priority words = sale, launch, new
+
+[TikTok keywords]
+matcha latte
+
+[TikTok accounts]
+# the @handle or the profile link
+@starbucks
+
+[TikTok posts]
+# paste the link of a video to see how much it grows
