@@ -177,7 +177,7 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 | Slack | `SLACK_WEBHOOK` | 不用设 |
 | Discord | `DISCORD_WEBHOOK` | 不用设 |
 
-日报先存本地再推。群里每一类先列最热的 8 条，放不下就少列几条，写明“还有几条，在本地日报里”，一个热词不会把后面的挤掉。没推成功，下次运行先补推，不重新取数；想马上补推：`python3 monitor.py push`。
+日报先存本地再推。群里每一类先列最热的 8 条，放不下就少列几条，写明“还有几条，在本地日报里”，一个热词不会把后面的挤掉。没推成功，会写明是哪个群、为什么；三天内下次运行先补推，不重新取数；想马上补推：`python3 monitor.py push`，全推成了退出码是 0，有没推成的是 1。
 
 ## 花多少钱
 
@@ -214,7 +214,9 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 |---|---|
 | `watchlist.txt`、`.env` | 你的名单、Key 和群机器人地址，不会被提交到 Git |
 | `data/reports/日期_时间.md`、`.csv` | 日报，和这次看到的每一条（Excel 直接双击打开） |
-| `data/monitor.db` | 历史记录（SQLite）。换电脑时把整个 `data/` 拷过去 |
+| `data/monitor.db` | 历史记录（SQLite）：看到过的每条作品的标题（没标题的存正文）、作者、链接、发布时间和各次的数字。换电脑时把整个 `data/` 拷过去 |
+
+发给 DataXAPI 的只有要查的账号和作品的编号、链接或名字，以及关键词；设置、重点词和群机器人地址不发。`data/` 只在你的电脑上，不会自动清理；不想要了就删掉，下次从头记起。
 
 ## 加一个平台
 
@@ -406,7 +408,9 @@ An account that posts a lot takes more pages, and each page is a call. `run` doe
 |---|---|
 | `watchlist.txt`, `.env` | Your list, key and webhooks. Git ignores them |
 | `data/reports/` | A report (`.md`) and a table (`.csv`, opens in Excel) for each run |
-| `data/monitor.db` | The history. Copy the whole `data/` folder when you change computers |
+| `data/monitor.db` | The history: title (or text, where there is no title), author, link, time and counts of every post it has seen. Copy the whole `data/` folder when you change computers |
+
+Only the IDs, links or names of the accounts and posts to check, and the keywords, are sent to DataXAPI; settings, priority words and webhooks are not. `data/` stays on your computer and is never cleaned up for you. Delete it when you no longer want it, and the next run starts afresh.
 
 Tests: `python3 test_monitor.py`, offline, free, about a minute.
 

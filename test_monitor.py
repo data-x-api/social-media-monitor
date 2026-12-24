@@ -1171,6 +1171,53 @@ class Money(Case):
             self.assertRegex(text, r"还有 \d+ 条，在本地日报里")
             self.assertNotIn("<@", text)
 
+    def test_a_report_that_was_not_posted_is_never_called_posted(self):
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.assertIn("没有等着推的日报", self.go(command="push"))
+        self.assertEqual(self.code, 0)
+        os.environ.update(FEISHU_WEBHOOK="https://hook.example/FEISHU?x=1", WECOM_WEBHOOK="https://hook.example/WECOM?x=1")
+        self.fake.hook_fault = True
+        self.go()
+        self.assertEqual(self.code, 1)
+        self.fake.hook_fault = None
+        del os.environ["WECOM_WEBHOOK"]
+        text = self.go(command="push")  # 一个推成，一个没有地址
+        self.assertIn("企业微信没推成功：没有找到群机器人地址 WECOM_WEBHOOK。日报在 data/reports/2026-12-20_0800.md", text)
+        self.assertIn("推成了 1 条，1 条没推成", text)
+        self.assertEqual((self.code, len(self.fake.pushed)), (1, 1))
+        self.assertIn("推成了 0 条，1 条没推成", self.go(command="push"))
+        os.environ["WECOM_WEBHOOK"] = "https://hook.example/WECOM?x=1"  # 地址填回来，补推得上，推过的不再推
+        self.assertIn("没推的都推完了，共 1 条", self.go(command="push"))
+        self.assertEqual((self.code, len(self.fake.pushed)), (0, 2))
+        self.assertIn("没有等着推的日报", self.go(command="push"))
+        self.fake.hook_fault = True
+        self.later()
+        self.go()
+        self.fake.hook_fault = None
+        self.later(73)
+        text = self.go(command="push")
+        self.assertEqual(text.count("过了三天，不再推。它在 data/reports/2026-12-21_0800.md"), 2)
+        self.assertEqual((self.code, len(self.fake.pushed)), (1, 2))
+        self.assertIn("没有等着推的日报", self.go(command="push"))  # 说过一次就不再说
+        self.assertEqual(self.code, 0)
+        self.assertTrue((self.dir / "data/reports/2026-12-21_0800.md").exists())
+
+    def test_what_is_sent_and_kept_is_said_and_unanswered_money_is_apart(self):
+        self.fake.post("小红书", "a0", T0 - HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        text = self.go(command="plan")
+        self.assertIn("会发给 DataXAPI 去查；名单里别的内容和群机器人地址不发", text)
+        self.assertIn(f"存在 {(self.dir / 'data').resolve()}，一直留着", text)
+        self.assertIn("本月已花 $0，上限", text)
+        self.fake.fault = lambda url: "lost" if "/notes/search" in url else None
+        self.assertIn("本月 $0（另有最多 $0.02 没等到回答，先占着上限），上限 $10", self.go())
+        self.assertIn("本月已花 $0（另有最多 $0.02 没等到回答，先占着上限），上限", self.go(command="plan"))
+        self.fake.fault = None
+        self.later()
+        text = self.go()
+        self.assertRegex(text, r"这次花了 \$0\.02，另有 1 次超过一天没等到回答，最多 \$0\.02，扣没扣在控制台的调用记录里看")
+        self.assertIn("本月 $0.02（另有最多 $0.02 没等到回答，先占着上限），上限 $10", text)
+
     def test_a_hot_word_does_not_push_the_rest_out(self):
         """一个热词几十条，群里只留最热的几条、写明还有几条，后面的对象和花费照样看得到。"""
         self.list("[小红书 关键词]\n咖啡\n奶茶\n")
@@ -1476,7 +1523,7 @@ class Storm(Case):
                 state, amount = ledger[key]
                 self.assertIn(state, ("done", "sent", "lost"))
                 self.assertEqual(amount, fake.bill[kept["body"]["request_id"]])
-        settled = sum(a for s, a in ledger.values() if s != "sent")
+        settled = sum(a for s, a in ledger.values() if s not in ("sent", "lost"))
         lost = [k for k, (s, _) in ledger.items() if s in ("sent", "lost") and (k not in fake.kept or fake.kept[k]["body"]["code"] != "ok")]  # 其实没扣，先按最多记着
         self.assertEqual(sum(a for s, a in ledger.values()) - sum(ledger[k][1] for k in lost), fake.charged)
         if not self.sql("select 1 from runs where state='open'"):
