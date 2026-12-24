@@ -1,0 +1,1060 @@
+"""python3 test_monitor.py：全部在本机跑，假服务端照 DataXAPI 的规矩收费、翻页、按编号重发，不连外网、不花钱。"""
+import contextlib
+import io
+import json
+import os
+import random
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import traceback
+import unittest
+import uuid
+from concurrent.futures import ProcessPoolExecutor
+from datetime import datetime, timezone
+from decimal import Decimal
+from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import monitor
+from monitor import DAY, HOUR
+
+PRICES = {"xiaohongshu.notes.search": "0.02", "xiaohongshu.users.notes.list": "0.02", "xiaohongshu.users.search": "0.02", "xiaohongshu.users.get": "0.02",
+          "xiaohongshu.notes.get": "0.02", "douyin.videos.search": "0.02", "douyin.users.videos.list": "0.002", "douyin.users.search": "0.002",
+          "douyin.users.get": "0.002", "douyin.videos.get": "0.002", "douyin.videos.metrics": "0.002", "wechat.posts.search": "0.02",
+          "wechat_mp.accounts.articles.list": "0.02", "wechat.accounts.search": "0.02", "wechat_mp.articles.get": "0.02", "wechat_mp.articles.metrics": "0.02"}
+PLATFORM = {"xiaohongshu": "小红书", "douyin": "抖音", "wechat": "公众号", "wechat_mp": "公众号"}
+T0 = datetime(2026, 12, 20, 8, 0).timestamp()
+# 2026-12-24 08:06 真查一次，每条是几分钟前发的，按返回的先后；小红书一页 20 条
+REAL = {
+    "热门词": [1, 1, 4, 14, 11, 19, 24, 27, 30, 38, 48, 42, 57, 57, 71, 88, 165, 175, 176, 180,
+            208, 223, 243, 254, 434, 274, 288, 293, 306, 307, 363, 6281, 367, 378, 379, 381, 388, 396, 399, 402,
+            405, 409, 421, 414, 420, 421, 589, 442, 440, 452, 456, 467, 470, 502, 472, 473, 645, 473, 474, 476],
+    "冷门词": [488, 617, 663, 682, 949, 715, 754, 867, 928, 980, 1149, 1159, 1235, 1325, 854, 1406, 1406, 2038, 2078, 2137,
+            2171, 2217, 2640, 2383, 2386, 2683, 2689, 2734, 2768, 2833, 3359, 2217, 6364, 3846, 3482, 3643, 3734, 3746, 3758, 3778,
+            3785, 3807, 3846, 3866, 3841, 3917, 4035, 4041, 4133, 5113, 4160, 4188, 4199, 4364, 4930, 4917, 4976, 4989, 5001, 5027],
+}
+# 同一天搜账号名“喜茶”的真实返回，先后、名字、认证照原样，编号和公司名换过：(编号, 名字, 有没有认证, 主体)
+FOUND = {
+    "公众号": [("gh_a", "heytea喜茶", True, "甲公司"), ("gh_b", "喜茶", True, "乙公司"), ("gh_c", "茶茶星球站", True, "甲公司"),
+            ("gh_d", "喜茶采购助手", False, "丙公司"), ("gh_e", "喜茶知产研究所", False, "甲公司")],
+    "小红书": [(f"{n:024x}", name, verified, None) for n, (name, verified) in enumerate((
+        ("喜茶", True), ("喜茶(华南)", True), ("喜茶（华东）", True), ("喜茶（华北）", True), ("喜茶(华中)", True), ("喜茶官方客服", True), ("喜茶", False),
+        ("喜茶英国heyteauk", True), ("喜茶（华西）", True), ("喜茶", False), ("喜茶美国heyteausa", True), ("喜茶", False)), 1)],
+}
+NAMES = ("DATAXAPI_API_KEY", "FEISHU_WEBHOOK", "FEISHU_SECRET", "WECOM_WEBHOOK", "DINGTALK_WEBHOOK", "DINGTALK_SECRET")
+
+
+def iso(at):
+    return datetime.fromtimestamp(at, timezone.utc).isoformat().replace("+00:00", "Z") if at else None
+
+
+def quick(connect, **more):
+    """测试里不等硬盘落盘，快几倍；断电的顺序由 Killed 模拟。"""
+    def opened(path, **kw):
+        db = connect(path, **{**kw, **more})
+        if Path(path).name != "lock.db":
+            db.executescript("pragma synchronous=off; pragma journal_mode=memory")
+        return db
+    return type("shim", (), {**vars(sqlite3), "connect": staticmethod(opened)})
+
+
+class Killed(BaseException):
+    """电脑断电、进程被杀。"""
+
+
+class Fake:
+    """假的 DataXAPI：同一编号 24 小时内重发不再收费，翻页标记 1 小时过期，可重试的失败不留结果。"""
+
+    def __init__(self, page=3):
+        self.now, self.page, self.posts, self.accounts = T0, page, {}, []
+        self.kept, self.cursors, self.calls, self.bill = {}, {}, [], {}
+        self.balance, self.fault, self.hook_fault, self.pushed = Decimal(100), None, None, []
+        self.shuffle, self.drop, self.key = None, 0, "dx_test"
+        self.dead, self.turn, self.concurrent = False, threading.Lock(), 4
+
+    def post(self, platform, pid, at, title=None, words=(), account=None, likes=10, pinned=False, dated=True, **more):
+        url = {"公众号": f"http://mp.weixin.qq.com/s?__biz=B&mid={pid}&idx=1&sn=x", "小红书": f"https://www.xiaohongshu.com/discovery/item/{pid}?xsec_token=t",
+               "抖音": f"https://www.douyin.com/video/{pid}"}[platform]
+        self.posts[platform, pid] = {"id": pid, "at": at, "title": title or f"帖子{pid}", "words": words, "account": account, "likes": likes,
+                                     "pinned": pinned, "dated": dated, "url": url, "views": 1000, "made": self.now, **more}
+        return pid
+
+    def answer(self, url, headers):
+        """返回 (状态码, 回答, 要不要存)。"""
+        path, params = urlsplit(url).path[4:], dict(parse_qsl(urlsplit(url).query))
+        fail = lambda status, code, retry="no", **more: (status, {"code": code, "message_zh": code, "charged": False, "retry": retry, **more})
+        if path == "catalog/capabilities":
+            return 200, {"code": "ok", "data": {"capabilities": [{"id": i, "pricing": {"max_charge": p}} for i, p in PRICES.items()]}}
+        if headers.get("Authorization") != "Bearer " + self.key:
+            return fail(401, "unauthorized")
+        if path == "account":
+            return 200, {"code": "ok", "data": {"balance": str(self.balance), "rate": {"concurrent": self.concurrent}}}
+        if path.startswith("calls/"):
+            return 200, {"code": "ok", "data": {"charged": str(self.bill[path[6:]])}}
+        endpoint, key = path.replace("/", "."), headers["Idempotency-Key"]
+        kept = self.kept.get(key)
+        if kept and self.now - kept["at"] < DAY:
+            if kept["asked"] != url:
+                return fail(409, "idempotency_conflict")
+            body = json.loads(json.dumps(kept["body"]))
+            if body["code"] == "ok":
+                body["meta"]["replayed"], body["meta"]["billing"]["amount"] = True, "0"
+            return kept["status"], body
+        self.calls.append((endpoint, params))
+        price = Decimal(PRICES[endpoint])
+        if price > Decimal(headers["X-Max-Price"]):
+            return fail(400, "max_price_exceeded")
+        if price > self.balance:
+            return fail(402, "insufficient_balance", "after_fix", top_up_url="https://dataxapi.com/top-up")
+        status, body = self.serve(endpoint, params, fail)
+        if body["code"] == "ok":
+            request = str(uuid.uuid4())
+            self.balance -= price
+            self.bill[request] = price
+            body.update(request_id=request, meta={"fetched_at": iso(self.now), "replayed": False, "billing": {"amount": str(price)}}, warnings=body.get("warnings", []))
+        if body["code"] == "ok" or body["retry"] == "no":
+            self.kept[key] = {"at": self.now, "asked": url, "status": status, "body": json.loads(json.dumps(body))}
+        return status, body
+
+    def item(self, endpoint, p):
+        likes = p["likes"](self.now) if callable(p["likes"]) else p["likes"]
+        metrics = {"likes": likes, "comments": 2} if likes is not None else {"likes": None}
+        if endpoint.endswith("metrics"):
+            return {"id": p["id"], "metrics": {"likes": likes, "views": p["views"]}}
+        out = {"id": p["id"], "url": p["url"], "title": p["title"], "published_at": iso(p["at"] if p["dated"] else None),
+               "author": {"id": p["account"], "name": f"号{p['account']}"}, "type": p.get("type")}
+        if not endpoint.startswith("wechat"):
+            out["metrics"] = metrics
+        if endpoint.endswith("list") and not endpoint.startswith("wechat"):
+            out["is_pinned"] = p["pinned"]
+        if endpoint == "xiaohongshu.users.notes.list":
+            del out["url"]
+        return out
+
+    def serve(self, endpoint, params, fail):
+        platform = PLATFORM[endpoint.split(".")[0]]
+        mine = [p for (where, _), p in self.posts.items() if where == platform and p["at"] <= self.now and not p.get("gone")]
+        if "users.search" in endpoint or "accounts.search" in endpoint:
+            known = self.accounts[platform] if isinstance(self.accounts, dict) else [a for a in self.accounts if params["query"] in a["name"]]
+            return 200, {"code": "ok", "data": {"items": known}, "page": {"has_more": False, "next_cursor": None}}
+        if endpoint.endswith("users.get"):
+            return 200, {"code": "ok", "data": {"item": self.accounts[0]}}
+        if endpoint.endswith((".get", ".metrics")):
+            found = [p for p in mine if p["id"] == params.get("id") or ("url" in params and (p["url"] == params["url"] or p.get("short") == params["url"]))]
+            return (200, {"code": "ok", "data": {"item": self.item(endpoint, found[0])}}) if found else fail(404, "not_found")
+        asked, start = {k: v for k, v in params.items() if k != "cursor"}, 0
+        if "cursor" in params:
+            cursor = self.cursors.get(params["cursor"])
+            if not cursor:
+                return fail(410, "cursor_expired")
+            assert cursor["asked"] == (endpoint, asked), "翻页时换了参数"
+            if self.now - cursor["at"] > HOUR:
+                return fail(410, "cursor_expired")
+            rows, start = cursor["rows"], cursor["start"]
+        elif "query" in params:
+            assert params["sort"] == "latest"
+            day = params["published_within"] == "day"
+            assert not day or platform == "抖音"
+            rows = sorted((p for p in mine if params["query"] in p["words"] and p["at"] > self.now - (1 if day else 7) * DAY and (day or not p.get("only_day"))),
+                          key=lambda p: p.get("rank", -p["at"]))
+        else:
+            rows = sorted((p for p in mine if p["account"] == params["id"]), key=lambda p: (not p["pinned"], -p["at"]))
+        page, more = rows[start:start + self.page], len(rows) > start + self.page
+        if self.shuffle and "query" in params:  # 真的搜索也这样：同一页里前后差几小时，偶尔夹一条老的，但一页比一页旧
+            if more and self.shuffle.random() < 0.3:
+                page.append(self.shuffle.choice(rows[start + self.page:]))
+            self.shuffle.shuffle(page)
+        token = str(uuid.uuid4()) if more else None
+        if more:
+            self.cursors[token] = {"asked": (endpoint, asked), "at": self.now, "rows": rows, "start": start + self.page}
+        body = {"code": "ok", "data": {"items": [self.item(endpoint, p) for p in page]}, "page": {"has_more": more, "next_cursor": token}}
+        if self.drop:
+            self.drop -= 1
+            body["data"]["items"] = body["data"]["items"][:-1]
+            body["warnings"] = [{"code": "items_dropped", "count": 1}]
+        return 200, body
+
+    def http(self, url, headers=None, data=None, timeout=0):
+        with self.turn:  # 同时来的几个请求排着队答
+            if self.dead:
+                raise Killed
+            try:
+                return self.answer_http(url, headers, data)
+            except Killed:
+                self.dead = True  # 断电是整台机器，别的请求也一起断
+                raise
+
+    def answer_http(self, url, headers, data):
+        """直接顶替 monitor.http。故障：没发到、发到了没回来、收了一半、网关报错、明说失败、断电。"""
+        if data is not None:
+            if self.hook_fault:
+                raise OSError("群机器人连不上")
+            body = json.loads(data)
+            size = len(json.dumps(body.get("card") or body["markdown"]).encode()) if "card" in body else len(body["markdown"].get("content", "").encode())
+            assert size < (20000 if "card" in body else 4096)
+            self.pushed.append((url, body))
+            return 200, b'{"code":0}' if "card" in body else b'{"errcode":0}'
+        fault = self.fault(url) if self.fault else None
+        if fault == "lost":
+            raise OSError("没发到")
+        if fault == "kill before":
+            raise Killed
+        if fault == "refused":
+            return 502, json.dumps({"code": "upstream_failed", "message_zh": "这次没取到", "charged": False, "retry": "once"}).encode()
+        if fault == "busy":
+            return 429, json.dumps({"code": "rate_limited", "message_zh": "太快了", "charged": False, "retry": "yes", "retry_after_seconds": 1}).encode()
+        status, body = self.answer(url, headers or {})
+        if fault == "kill after":
+            raise Killed
+        if fault == "cut":
+            raise IncompleteRead(b"{")
+        if fault == "gateway":
+            return 504, b"<html>timeout</html>"
+        if fault == "unknown":
+            return 500, json.dumps({"code": "settlement_unknown", "message_zh": "?", "charged": None, "retry": "same_key"}).encode()
+        return status, json.dumps(body, ensure_ascii=False).encode()
+
+    @property
+    def charged(self):
+        return sum(self.bill.values(), Decimal(0))
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.fake, self.folder = Fake(), tempfile.TemporaryDirectory()
+        self.dir, self.saved = Path(self.folder.name), {k: getattr(monitor, k) for k in ("now", "http", "BASE", "sqlite3", "time")}
+        self.env = {k: os.environ.pop(k, None) for k in NAMES}
+        os.environ["DATAXAPI_API_KEY"] = "dx_test"
+        monitor.sqlite3 = quick(sqlite3.connect)
+        monitor.now, monitor.http = lambda: self.fake.now, self.fake.http
+        monitor.time = type("shim", (), {"sleep": staticmethod(lambda seconds: None)})
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(monitor, name, value)
+        for name, value in self.env.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
+        self.folder.cleanup()
+
+    def list(self, text):
+        (self.dir / "watchlist.txt").write_text(text, encoding="utf-8")
+
+    def go(self, *args, command="run"):
+        """像用户那样跑一次，返回打印出来的字。"""
+        out, self.fake.dead = io.StringIO(), False
+        with contextlib.redirect_stdout(out):
+            self.code = monitor.main([command, "--list", str(self.dir / "watchlist.txt"), *args])
+        return out.getvalue()
+
+    def later(self, hours=24):
+        self.fake.now += hours * HOUR
+
+    def sql(self, text, *values):
+        db = sqlite3.connect(self.dir / "data" / "monitor.db")
+        try:
+            return db.execute(text, values).fetchall()
+        finally:
+            db.close()
+
+    def honest(self):
+        """最近两趟里写了查完的：上次到这一趟开始之间的内容全在库里；作品的数字是这一趟取的。"""
+        for run, started, obj, base in self.sql("select r.id, r.started, obj, o.base from checks c join runs r on r.id=c.run left join objects o using(obj)"
+                                                " where c.status='查全' and r.id>=(select max(id)-1 from runs)"):
+            platform, mode, ref = obj.split("|")
+            if mode == "作品":
+                at = self.sql("select at from stats where platform=? and id=? and run=?", platform, ref, run)
+                self.assertTrue(at and at[0][0] >= started - 1, f"{obj} 用的是以前的数字")
+                continue
+            hits = {i for i, in self.sql("select id from hits where obj=?", obj)}
+            for (where, pid), p in self.fake.posts.items():
+                if where == platform and base < p["at"] <= started and p["made"] <= started and not p.get("only_day"):
+                    if ref in p["words"] if mode == "关键词" else p["account"] == ref:
+                        self.assertIn(pid, hits, f"第 {run} 趟说 {obj} 查完了，其实没看到这条")
+
+    def part(self, text, name):
+        """日报里某一类下面的那几行。"""
+        return "\n".join(re.findall(rf"\*\*{name}\*\*[^\n]*\n\n((?:- .*(?:\n    .*)*\n?)+)", text))
+
+
+class Rules(Case):
+    def test_first_run_is_a_starting_point(self):
+        for i in range(5):
+            self.fake.post("小红书", f"a{i}", T0 - i * HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        plan = self.go(command="plan")
+        self.assertIn("最多花 $0.02", plan)
+        self.assertEqual(self.fake.charged, 0)
+        text = self.go()
+        self.assertIn("第一次查，记下了 3 条现有内容当起点", text)
+        self.assertNotIn("没查完", text)
+        self.assertNotIn("**新发**", text)
+        self.assertIn("这次花了 $0.02", text)
+        self.assertTrue((self.dir / "data/reports/2026-12-20_0800.csv").read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.later()
+        self.assertIn("一般花 $0.02，最多花 $0.06", self.go(command="plan"))
+        text = self.go()
+        self.assertIn("没有变化。关键词看完了搜索给的新内容。", text)
+        self.assertIn("看了 5 条，接上了上次（12-20 08:00），没有变化", text)  # 第二页中间那条是 T0-4 小时
+        self.assertNotIn("查全", text)
+
+    def test_out_of_order_two_words_same_day_and_old_ones(self):
+        """乱序、同一篇在两个词里、一天多发几篇、旧内容补录、发布时间缺失、改标题。"""
+        self.fake.shuffle, self.fake.page = random.Random(1), 20
+        for i in range(7):
+            self.fake.post("小红书", f"old{i}", T0 - i * 20 * HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n拿铁\n")
+        self.go()
+        for i in range(3):
+            self.fake.post("小红书", f"new{i}", T0 + (i + 1) * HOUR, words=["咖啡", "拿铁"] if i else ["咖啡"])
+        self.fake.post("小红书", "late", T0 - 30 * HOUR, words=["咖啡"])
+        self.fake.post("小红书", "nodate", T0 + HOUR, words=["拿铁"], dated=False)
+        self.fake.posts["小红书", "old1"]["title"] = "官宣降价"
+        self.fake.posts["小红书", "old2"]["title"] = "帖子 old2！"  # 只多了标点空格，不算改
+        self.later()
+        self.list((self.dir / "watchlist.txt").read_text("utf-8") + "[设置]\n关键词最多翻几页 = 9\n")
+        text = self.go()
+        new = self.part(text, "新发")
+        self.assertEqual([new.count(f"帖子new{i}]") for i in range(3)], [1, 1, 1])
+        self.assertEqual(new.count("- "), 3)
+        self.assertIn("也在 小红书 · 关键词「拿铁」", new)
+        self.assertNotIn("帖子late", text)  # 开始盯之前就有的，默默记下
+        self.assertIn("帖子nodate", self.part(text, "时间不明"))
+        changed = self.part(text, "改了标题")
+        self.assertRegex(changed, "官宣降价.*原来叫《帖子old1》")
+        self.assertEqual(changed.count("- "), 1)
+        self.later()
+        self.assertIn("没有变化", self.go())
+        self.fake.post("小红书", "gap", T0 + 40 * HOUR, words=["咖啡"])  # 开始盯之后发的，上次却没看到
+        self.later()
+        text = self.go()
+        self.assertIn("帖子gap", self.part(text, "补录"))
+        self.assertNotIn("**新发**", text)
+
+    def test_pinned_and_three_days_off(self):
+        """置顶照判新，但不因为碰到置顶就不翻了；停三天再跑能补上。"""
+        fake = self.fake
+        fake.post("抖音", "1" * 19, T0 - 300 * DAY, account="MS4wA", pinned=True)
+        for i in range(12):
+            fake.post("抖音", f"{70000000000000000 + i}", T0 - i * DAY - HOUR, account="MS4wA")
+        self.list("[抖音 账号]\nMS4wA\n[设置]\n账号最多翻几页 = 9\n")
+        self.go()
+        self.assertEqual(len(fake.calls), 1)
+        for i in range(8):
+            fake.post("抖音", f"{80000000000000000 + i}", T0 + i * 8 * HOUR + 1, account="MS4wA", pinned=i == 0)
+        self.later(72)
+        text = self.go()
+        self.assertEqual(self.part(text, "新发").count("- "), 8)
+        self.assertIn("查全了", text)
+        self.later()
+        before = len(fake.calls)
+        self.assertIn("没有变化", self.go())
+        self.assertLessEqual(len(fake.calls) - before, 3)
+
+    def test_three_days_at_the_page_cap(self):
+        """天天翻满、接不上：每次都从最新一条看起，三天的新内容各报一次；“上次”一直是最早那次，调大页数就补齐。"""
+        old = "[小红书 关键词]\n咖啡\n[抖音 关键词]\n茶\n[抖音 账号]\nMS4wA\n[设置]\n关键词最多翻几页 = 2\n账号最多翻几页 = 2\n"
+        self.list(old)
+        for i in range(9):
+            self.fake.post("小红书", f"o{i}", T0 - 1 - i * HOUR, words=["咖啡"])
+            self.fake.post("抖音", f"{50000000000000000 + i}", T0 - 1 - i * HOUR, words=["茶"], account="MS4wA")
+        self.go()
+        told = ""
+        for day in range(3):
+            for i in range(9):
+                self.fake.post("小红书", f"d{day}n{i}", self.fake.now + (i + 1) * HOUR, words=["咖啡"])
+                self.fake.post("抖音", f"{60000000000000000 + day * 10 + i}", self.fake.now + (i + 1) * HOUR, words=["茶"], account="MS4wA")
+            self.later()
+            before, text = len(self.fake.calls), self.go()
+            self.assertEqual(sum("cursor" not in c[1] for c in self.fake.calls[before:]), 3)
+            self.assertEqual(text.count("还没接上上次（12-20 08:00）"), 6)  # 进度行和日报各写一次
+            new = self.part(text, "新发")
+            self.assertEqual([f"帖子d{day}n{i}]" in new for i in range(9)], [i > 2 for i in range(9)])
+            self.assertNotRegex(text, "没有变化。|接上了上次|都看了|查全")
+            told += new
+            self.assertEqual({r[0] for r in self.sql("select line from objects")}, {T0})
+            if day == 0:  # 马上再跑一次也从第一页看起，已经报过的不再报
+                before = len(self.fake.calls)
+                self.assertNotIn("**新发**", self.go())
+                self.assertEqual(sum("cursor" not in c[1] for c in self.fake.calls[before:]), 3)
+        self.list(old.replace("= 2", "= 20") + "每次最多花 = 5\n")
+        self.later(0.1)
+        text = self.go()
+        self.assertEqual(text.count("接上了上次（12-20 08:00）"), 4)
+        self.assertIn("查全了", text)
+        told += self.part(text, "新发")
+        ids = [f"d{day}n{i}" for day in range(3) for i in range(9)] + [60000000000000000 + day * 10 + i for day in range(3) for i in range(9)]
+        self.assertEqual({told.count(f"帖子{i}]") for i in ids}, {1})
+        self.honest()
+
+    def test_stopped_half_way_then_run_again(self):
+        """第二页没查成（到了花费上限，或者请求没发到），十分钟后再跑：翻页标记还没过期，也从最新一条看起，新发的不漏。"""
+        self.list("[小红书 关键词]\n咖啡\n[设置]\n关键词最多翻几页 = 6\n")
+        for i in range(4):
+            self.fake.post("小红书", f"old{i}", T0 - (i + 1) * HOUR, words=["咖啡"])
+        self.go()
+        for day, (settings, fault) in enumerate((("每次最多花 = 0.02\n", None), ("", lambda url: "lost" if "cursor=" in url else None))):
+            since = monitor.clock(self.sql("select line from objects")[0][0])
+            for i in range(7):
+                self.fake.post("小红书", f"d{day}n{i}", self.fake.now + (i + 1) * HOUR, words=["咖啡"])
+            self.later()
+            self.list("[小红书 关键词]\n咖啡\n[设置]\n关键词最多翻几页 = 6\n" + settings)
+            self.fake.fault = fault
+            self.assertIn("有 1 个没查完", self.go())
+            self.fake.fault = None
+            self.fake.post("小红书", f"late{day}", self.fake.now + 60, words=["咖啡"])
+            self.later(1 / 6)
+            self.list("[小红书 关键词]\n咖啡\n[设置]\n关键词最多翻几页 = 6\n")
+            text = self.go()
+            self.assertIn(f"帖子late{day}]", self.part(text, "新发"))
+            self.assertIn(f"接上了上次（{since}）", text)
+            self.honest()
+
+    def test_cursor_gone_while_turning(self):
+        """翻到一半翻页标记失效：当场从头再翻，一趟里就查全。"""
+        self.list("[小红书 关键词]\n咖啡\n[设置]\n关键词最多翻几页 = 6\n")
+        for i in range(4):
+            self.fake.post("小红书", f"old{i}", T0 - (i + 1) * HOUR, words=["咖啡"])
+        self.go()
+        for i in range(4):
+            self.fake.post("小红书", f"n{i}", T0 + (i + 1) * HOUR, words=["咖啡"])
+        self.later()
+        gone = []
+        self.fake.fault = lambda url: (gone.append(1), self.fake.cursors.clear())[1] if "cursor=" in url and not gone else None
+        self.assertIn("接上了上次（12-20 08:00）", self.go())
+        self.honest()
+
+    def test_request_that_never_arrived(self):
+        """请求没发到，20 小时后用同一个编号才真的执行：看到的就是现在的，不用再花一次，也算刚查过。"""
+        work = self.fake.post("抖音", "8" * 19, T0 - DAY)
+        self.list(f"[小红书 关键词]\n咖啡\n[抖音 作品]\n{work}\n")
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
+        self.go()
+        self.later()
+        self.fake.fault = lambda url: "lost" if "search" in url or "metrics" in url or "videos" in url else None
+        charged = self.fake.charged
+        self.go()
+        self.assertEqual(self.fake.charged, charged)
+        self.fake.fault = None
+        self.later(20)
+        self.go()
+        self.assertEqual(self.fake.charged - charged, Decimal("0.022"))
+        self.assertIn("刚查过，这次没重查，没花钱", self.go())
+        self.assertEqual(self.fake.charged - charged, Decimal("0.022"))
+
+    def test_old_answers_are_not_todays(self):
+        """昨天没等到的第一页和作品数字，今天取回来只算昨天看的：钱不白花，今天的照样从头看。"""
+        work = "8" * 19
+        self.fake.post("抖音", work, T0 - DAY, account="MS4wB", likes=lambda t: 500 if t < T0 + 30 * HOUR else 900)
+        self.list(f"[小红书 关键词]\n咖啡\n[抖音 账号]\nMS4wA\n[抖音 作品]\n{work}\n")
+        self.go()
+        self.later()
+        self.fake.post("小红书", "a", T0 + HOUR, words=["咖啡"])
+        self.fake.post("抖音", "70000000000000001", T0 + HOUR, account="MS4wA")
+        self.fake.fault = lambda url: "cut" if "calls" not in url and "account" not in url and "catalog" not in url else None
+        self.assertIn("有 3 个没查完", self.go())
+        charged, self.fake.fault = self.fake.charged, None
+        self.later(20)
+        self.fake.post("小红书", "b", T0 + 40 * HOUR, words=["咖啡"])
+        self.fake.post("抖音", "70000000000000002", T0 + 40 * HOUR, account="MS4wA")
+        text = self.go()
+        new = self.part(text, "新发")
+        self.assertEqual([new.count(f"帖子{i}]") for i in ("a", "b", "70000000000000001", "70000000000000002")], [1] * 4)
+        self.assertIn("20 小时里 赞 500 → 900", text)
+        self.assertEqual(self.fake.charged - charged, Decimal("0.024"))  # 旧的取回不再收，新的各一次
+        self.honest()
+
+    def test_incomplete_page_does_not_advance(self):
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
+        self.go()
+        for i in range(2):
+            self.fake.post("小红书", f"n{i}", T0 + HOUR + i, words=["咖啡"])
+        self.later()
+        self.fake.drop = 1
+        text = self.go()
+        self.assertIn("平台这次少给了 1 条", text)
+        self.assertEqual(self.sql("select line from objects")[0][0], T0)
+        text += self.go()
+        self.assertEqual(self.part(text, "新发").count("- "), 2)
+        self.later()
+        self.fake.posts.clear()
+        self.assertIn("以前明明有", self.go())
+
+    def test_another_word_added_later_does_not_hide_news(self):
+        """新加的词把一条当起点记过，对老的词它仍然是新发。"""
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.go()
+        self.later()
+        self.fake.post("小红书", "x", self.fake.now - HOUR, words=["咖啡", "拿铁"])
+        self.fake.fault = lambda url: "refused" if "notes/search" in url and "%E5%92%96" in url else None  # 咖啡这次取不到
+        self.list("[小红书 关键词]\n拿铁\n咖啡\n")
+        self.assertNotIn("**新发**", self.go())
+        self.fake.fault = None
+        self.assertIn("帖子x", self.part(self.go(), "新发"))
+
+    def test_growth_says_how_long_and_from_what(self):
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"], likes=lambda t: 80 if t < T0 + HOUR else 310)
+        self.fake.post("小红书", "b", T0 - HOUR, words=["咖啡"], likes=lambda t: None if t < T0 + HOUR else 900)  # 缺数不当 0
+        self.fake.post("小红书", "c", T0 - HOUR, words=["咖啡"], likes=lambda t: 9000 if t < T0 + HOUR else 9200)  # 涨了但不快
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.go()
+        self.later()
+        text = self.go()
+        fast = self.part(text, "涨得快")
+        self.assertEqual(fast.count("- "), 1)
+        self.assertIn("24 小时里 赞 80 → 310", fast)
+        self.assertIn("先看：《帖子a》24 小时里赞 80 → 310", text)
+
+    def test_what_to_read_first(self):
+        """先看 3 条：标了 [重点] 的对象在前，其余赞评藏转加起来多的在前，没有数字的看时间；一个对象只写一次名字。"""
+        self.list("[小红书 关键词]\n咖啡\n[公众号 关键词]\n咖啡\n[设置]\n重点词 = 帖子\n")
+        self.go()
+        for i, likes in enumerate((12, 4, 0)):  # 越新的赞越少
+            self.fake.post("小红书", f"n{i}", T0 + (i + 1) * HOUR, words=["咖啡"], likes=likes)
+        for i in range(2):
+            self.fake.post("公众号", f"w{i}", T0 + (i + 5) * HOUR, words=["咖啡"], type="article")
+        self.later()
+        self.assertIn("**先看：小红书 · 关键词「咖啡」 有新的《帖子n0》（赞 12 评 2）、《帖子n1》（赞 4 评 2）、《帖子n2》（评 2）。一共新发 5 条。", self.go())
+        self.list("[小红书 关键词]\n咖啡\n[公众号 关键词]\n咖啡 [重点]\n[设置]\n重点词 = 帖子\n")
+        self.fake.post("小红书", "n3", self.fake.now + HOUR, words=["咖啡"], likes=900)
+        for i in (2, 3):
+            self.fake.post("公众号", f"w{i}", self.fake.now + i * HOUR, words=["咖啡"], type="article")
+        self.later()
+        self.assertIn("**先看：公众号 · 关键词「咖啡」 有新的《帖子w3》、《帖子w2》；小红书 · 关键词「咖啡」 有新的《帖子n3》（赞 900 评 2）。一共", self.go())
+
+    def test_less_than_an_hour_is_told_in_minutes(self):
+        work = self.fake.post("抖音", "8" * 19, T0 - DAY, likes=lambda t: 1 if t < T0 + 60 else 2)
+        self.list(f"[抖音 作品]\n{work}\n")
+        self.go()
+        for minutes, told in ((14.5, "14 分钟里 赞 1 → 2"), (59.9, "59 分钟里 数字没动"), (60, "1 小时里 数字没动")):
+            self.later(minutes / 60)
+            self.assertIn(told, self.go("--again"))
+
+    def test_works_use_numbers_already_listed(self):
+        """列表里已有数字的作品不再单查；没有的才查，写明从多少到多少。"""
+        a, b = "7" * 19, "8" * 19
+        self.fake.post("抖音", a, T0 - DAY, account="MS4wA")
+        self.fake.post("抖音", b, T0 - DAY, account="MS4wB", likes=lambda t: 500 if t < T0 + HOUR else 540)
+        self.list(f"[抖音 账号]\nMS4wA\n[抖音 作品]\nhttps://www.douyin.com/video/{a}\n8.97 复制打开抖音 https://www.douyin.com/video/{b} 看看\n")
+        self.go()
+        self.assertEqual([c[0] for c in self.fake.calls], ["douyin.users.videos.list", "douyin.videos.get", "douyin.videos.metrics"])
+        self.later()
+        text = self.go()
+        self.assertEqual([c[0] for c in self.fake.calls[3:]], ["douyin.users.videos.list", "douyin.videos.metrics"])
+        self.assertIn("24 小时里 赞 500 → 540", text)
+        self.fake.posts["抖音", b]["gone"] = True
+        for _ in range(3):
+            self.later()
+            text = self.go()
+        self.assertIn("连着两次查不到", text)
+        self.assertEqual([c[0] for c in self.fake.calls].count("douyin.videos.metrics"), 4)
+
+    def test_wechat_reads_once_after_a_day_for_marked_ones(self):
+        self.list("[公众号 账号]\ngh_a 甲 [重点]\ngh_b 乙\n[公众号 关键词]\n咖啡\n")
+        self.fake.post("公众号", "v", T0 - HOUR, words=["咖啡"], type="video")
+        self.go()
+        self.fake.post("公众号", "1", T0 + 20 * HOUR, account="gh_a", type="article")
+        self.fake.post("公众号", "2", T0 + 20 * HOUR, account="gh_b", type="article")
+        self.later()
+        self.assertIn("「甲」 有新的《帖子1》", self.go())
+        self.assertNotIn("wechat_mp.articles.metrics", [c[0] for c in self.fake.calls])
+        self.later()
+        self.fake.posts["公众号", "1"]["views"] = 100001
+        self.assertIn("发出 28 小时｜赞 10 阅读 10 万+", self.part(self.go(), "重点文章的阅读数"))
+        self.later()
+        self.go()
+        self.assertEqual([c[0] for c in self.fake.calls].count("wechat_mp.articles.metrics"), 1)
+        self.assertEqual(self.sql("select count(*) from posts where id='v'"), [(0,)])
+
+    def test_real_order_of_a_search(self):
+        """真实的先后：同页里会乱，还夹着四天前的。冷门词第二页就接上；热门词翻满了，写清连着看到哪一刻。"""
+        self.fake.page = 20
+        self.list("[小红书 关键词]\n热门词\n冷门词\n")
+        self.go()
+        self.later()
+        for word, ages in REAL.items():
+            for rank, age in enumerate(ages + [6000]):  # 后面还有
+                self.fake.post("小红书", f"{word}{rank}", self.fake.now - age * 60, words=[word], rank=rank)
+        text = self.go()
+        self.assertIn("「冷门词」：看了 40 条，接上了上次（12-20 08:00）", text)
+        self.assertEqual(self.part(text, "新发").count("[帖子冷门词"), sum(age < 1440 for age in REAL["冷门词"]))
+        self.assertIn("「热门词」：翻满 3 页，还没接上上次（12-20 08:00），只连着看到 12-21 00:24。要接上大约得翻 11 页", text)
+        self.assertIn("有 1 个没查完", text)
+        self.assertNotIn("补录", text)
+        self.assertEqual(self.sql("select line from objects order by obj"), [(T0 + DAY,), (T0,)])
+
+    def test_douyin_words_are_asked_twice(self):
+        """近一天和近一周给的不完全一样：两遍都查，去重；第一次只看一页。"""
+        self.fake.page = 7
+        for i in range(15):
+            self.fake.post("抖音", f"{70000000000000000 + i}", T0 - (18 + i * 5) * HOUR, words=["茶"])
+        self.list("[抖音 关键词]\n茶\n")
+        self.assertIn("最多花 $0.02，", self.go(command="plan"))
+        self.go()
+        self.later()
+        self.fake.post("抖音", "7722373695486533626", T0 + 6 * HOUR, words=["茶"])
+        self.fake.post("抖音", "7722335147533964794", T0 + 3 * HOUR, words=["茶"], only_day=True)
+        self.assertIn("一般花 $0.04，最多花 $0.08", self.go(command="plan"))
+        text = self.go()
+        self.assertEqual([c[1]["published_within"] for c in self.fake.calls], ["week", "day", "week"])
+        self.assertEqual(self.part(text, "新发").count("- "), 2)
+        self.assertIn("看了 8 条，接上了上次", text)
+        for post in self.fake.posts.values():
+            post["at"] = max(post["at"], self.fake.now - HOUR)
+        self.later()
+        self.assertIn("搜索给的 16 条都看了", self.go())
+
+    def test_whose_account_it_is(self):
+        """拿真实的搜索结果认“喜茶”：公众号排第一的不叫这个名字，要人选；小红书同名的里只有第一个有认证，认它。"""
+        self.fake.accounts = {where: [{"id": i, "name": n, "verified": v, "username": "x" + i, "ext": {"owner_name": o}, "url": f"https://e.com/{i}"} for i, n, v, o in rows]
+                              for where, rows in FOUND.items()}
+        self.list("[公众号 账号]\n喜茶\n[小红书 账号]\n喜茶\n")
+        text = self.go()
+        self.assertIn("名单里有 1 行还没对上", text)
+        self.assertIn("最省事：把名单里这一行换成这个号任意一篇文章的链接", text)
+        self.assertRegex(text, r"编号:gh_a heytea喜茶｜【有认证】｜主体 甲公司.*\n    编号:gh_b 喜茶｜【有认证】｜主体 乙公司.*\n    编号:gh_c")
+        self.assertIn("编号:gh_d 喜茶采购助手｜没认证", text)
+        one = FOUND["小红书"][0][0]
+        told = f"喜茶｜【有认证】｜小红书号 x{one}｜https://e.com/{one}"
+        self.assertLess(text.index("看一眼认没认错"), text.index("## 名单里还没对上的"))
+        self.assertIn(f"- 小红书「喜茶」→ {told}", text)
+        self.assertIn(f"盯的是：【有认证】｜小红书号 x{one}", text)
+        self.assertEqual([c[1] for c in self.fake.calls if "list" in c[0]], [{"id": one}])
+        # 挑好以后整行贴回名单
+        line = re.search(r"编号:gh_a .*", text)[0]
+        self.list(f"[公众号 账号]\n{line} [重点]\n[小红书 账号]\n喜茶\n")
+        self.later()
+        text = self.go()
+        self.assertIn("公众号 · 账号「heytea喜茶」：", text)
+        self.assertIn("盯的是：【有认证】｜主体 甲公司", text)
+        self.assertNotIn("认没认错", text)
+        self.assertEqual(sum("search" in c[0] for c in self.fake.calls), 2)
+        # 小红书去掉第一名的认证、或者又多一个有认证的同名号，都不自动选
+        for change in ((0, False), (6, True)):
+            self.fake.accounts["小红书"][change[0]]["verified"] = change[1]
+            self.list("[小红书 账号]\n喜茶\n")
+            self.later()
+            with contextlib.closing(sqlite3.connect(self.dir / "data" / "monitor.db")) as db:
+                db.execute("delete from names")
+                db.commit()
+            self.assertIn("拿不准是哪个", self.go())
+            self.fake.accounts["小红书"][0]["verified"] = True
+
+    def test_names_and_links(self):
+        """对不上就让人选，不每天重复花钱问；只有它叫这个名字才认；从文章链接认出的号存下来。"""
+        self.fake.accounts = [{"id": "gh_1", "name": "咖啡说"}, {"id": "gh_2", "name": "咖啡说"}, {"id": "gh_3", "name": "咖啡说说"}]
+        self.fake.post("公众号", "9", T0 - HOUR, account="gh_9", short="https://mp.weixin.qq.com/s/abc")
+        self.list("[公众号 账号]\n咖啡说\n咖啡说说\nhttps://mp.weixin.qq.com/s/abc\n没有的号\n")
+        text = self.go()
+        self.assertIn("搜到 3 个号，拿不准是哪个", text)
+        self.assertIn("没搜到这个名字，换成这个号任意一篇文章的链接试试", text)
+        self.assertIn("「咖啡说说」→ 咖啡说说", text)
+        self.later()
+        before = len(self.fake.calls)
+        self.go()
+        self.assertEqual(sorted(c[1]["id"] for c in self.fake.calls[before:]), ["gh_3", "gh_9"])
+        self.list("[公众号 账号]\n咖啡说\n")
+        before = self.fake.charged
+        self.go("--again")  # 再问一次就一次，不会一直问下去
+        self.assertEqual(self.fake.charged - before, Decimal("0.02"))
+
+    def test_same_post_from_two_endpoints(self):
+        """两个接口给的标题写法不同，不算改标题；标了重点的小红书笔记，没有链接的补一次。"""
+        self.list("[小红书 关键词]\n咖啡\n[小红书 账号]\n" + "a" * 24 + " [重点]\n")
+        self.go()
+        for pid, words in (("x", ["咖啡"]), ("y", [])):
+            self.fake.post("小红书", pid, T0 + HOUR, title=f"完整标题 {pid}", words=words, account="a" * 24)
+        item = self.fake.item
+        self.fake.item = lambda endpoint, p: {**item(endpoint, p), **({"title": "卡片上的短标题"} if "search" in endpoint else {})}
+        for _ in range(2):
+            self.later()
+            text = self.go()
+            self.assertNotIn("改了标题", text)
+        self.assertEqual([c[1]["id"] for c in self.fake.calls if c[0] == "xiaohongshu.notes.get"], ["y"])
+        self.assertIn("/item/y?xsec_token", dict(self.sql("select id, url from posts"))["y"])
+
+    def test_list_mistakes_are_told_by_line(self):
+        for text, said in (("咖啡", "第 1 行前面少了一行"), ("[小红薯 关键词]\n咖啡", "第 1 行看不懂"), ("[设置]\n每次最多花 = 一块", "第 2 行，每次最多花 要填数字"),
+                           ("[设置]\n上限 = 1", "第 2 行没有这个设置：上限"), ("[小红书 关键词]\n# 咖啡", "还没有要盯的对象")):
+            self.list(text)
+            with self.assertRaises(SystemExit) as stop:
+                self.go()
+            self.assertIn(said, str(stop.exception))
+        (self.dir / "watchlist.txt").write_bytes("\r\n[小红书 关键词]\r\n咖啡\r\n".encode("gb18030"))
+        self.assertIn("「咖啡」", self.go())
+
+
+class Money(Case):
+    def test_caps(self):
+        for i in range(30):
+            self.fake.post("小红书", f"p{i}", T0 - i, words=["咖啡", "拿铁"])
+        self.list("[小红书 关键词]\n咖啡\n拿铁\n茶\n[设置]\n每次最多花 = 0.05\n")
+        text = self.go()
+        self.assertIn("到了你设的“每次最多花”$0.05", text)
+        self.assertEqual((self.fake.charged, self.code), (Decimal("0.04"), 1))
+        self.assertEqual(text.count("：停在它前面了"), 1)
+        self.assertRegex(text, r"\d\d:\d\d:\d\d 小红书 · 关键词「咖啡」：看了最新的 3 条，当起点｜\$0.02\n")  # 查完一个说一声
+        self.list("[小红书 关键词]\n咖啡\n拿铁\n[设置]\n每月最多花 = 0.07\n")
+        self.later()
+        self.assertIn("到了你设的“每月最多花”$0.07", self.go())
+        self.assertEqual(self.fake.charged, Decimal("0.06"))
+        self.fake.now += 20 * DAY  # 下个月重新算
+        self.go()
+        self.assertGreater(self.fake.charged, Decimal("0.06"))
+
+    def test_bad_key_no_balance_offline(self):
+        self.list("[小红书 关键词]\n咖啡\n")
+        os.environ["DATAXAPI_API_KEY"] = "wrong"
+        self.assertIn("Key 不对，或者已经停用、过期", self.go())
+        os.environ["DATAXAPI_API_KEY"] = "dx_test"
+        self.fake.balance = Decimal("0.01")
+        text = self.go()
+        self.assertIn("余额不够了。充值后再跑一次，查完的不重查：https://dataxapi.com/top-up", text)
+        self.assertIn("这次没查成", text)
+        self.fake.fault = lambda url: "lost"
+        self.assertIn("连不上 DataXAPI", self.go())
+        del os.environ["DATAXAPI_API_KEY"]
+        with self.assertRaises(SystemExit) as stop:
+            self.go()
+        self.assertIn("还没设 Key", str(stop.exception))
+        self.assertEqual(self.fake.charged, 0)
+
+    def test_answer_never_came_then_fetched_with_the_same_number(self):
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.fake.fault = lambda url: "cut" if "search" in url else None
+        text = self.go()
+        self.assertIn("另有 1 次没等到回答，最多 $0.02", text)
+        self.assertEqual(self.fake.charged, Decimal("0.02"))
+        self.fake.fault = None
+        self.later(2)
+        self.assertIn("最多花 $0.04", self.go(command="plan"))
+        self.assertIn("这次花了 $0.04。", self.go())  # 上次那 $0.02 取回来不再收，再从最新一条看一遍
+        self.assertEqual(self.fake.charged, Decimal("0.04"))
+
+    def test_second_page_lost_and_its_cursor_gone(self):
+        """加 --again 重查时第二页断了，两小时后翻页标记已经过期：不再花钱，日报里照样有它。"""
+        for i in range(9):
+            self.fake.post("小红书", f"p{i}", T0 - HOUR + i, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.go()
+        self.later(0.1)
+        self.fake.fault = lambda url: "lost" if "cursor=" in url else None
+        self.go("--again")
+        charged, self.fake.fault = self.fake.charged, None
+        self.later(2)
+        self.assertIn("6 小时内刚查过，没重查", self.go())
+        self.assertEqual(self.fake.charged, charged)
+
+    def test_no_second_charge_when_run_twice(self):
+        self.fake.post("小红书", "a", T0 - HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.go()
+        self.assertIn("刚查过，这次没重查，没花钱", self.go())
+        self.assertEqual((self.fake.charged, self.code), (Decimal("0.02"), 0))
+        self.later(0.1)
+        other = monitor.Monitor(self.dir / "watchlist.txt")
+        with self.assertRaises(SystemExit) as stop:  # 定时的和手动的撞在一起，后来的让开
+            self.go("--again")
+        self.assertIn("另一次运行还没结束", str(stop.exception))
+        other.close()
+        self.go("--again")
+        self.assertEqual(self.fake.charged, Decimal("0.04"))
+
+    def test_push_failure_only_pushes_again(self):
+        self.list("[小红书 关键词]\n咖啡\n[设置]\n重点词 = 降价\n")
+        self.go()
+        for name in ("FEISHU", "WECOM", "DINGTALK"):
+            os.environ[name + "_WEBHOOK"] = f"https://hook.example/{name}?x=1"
+        os.environ["FEISHU_SECRET"] = os.environ["DINGTALK_SECRET"] = "s"
+        for i in range(60):
+            self.fake.post("小红书", f"n{i}", T0 + HOUR + i, title=f"降价 <@all> [第{i}条] " + "长" * 40, words=["咖啡"])
+        self.fake.page, self.fake.hook_fault = 60, True
+        self.later()
+        self.assertIn("飞书没推成功", self.go())
+        charged, self.fake.hook_fault = self.fake.charged, None
+        self.assertIn("没推的都推完了", self.go(command="push"))
+        self.assertEqual((self.fake.charged, len(self.fake.pushed)), (charged, 3))
+        self.go(command="push")
+        self.assertEqual(len(self.fake.pushed), 3)
+        (_, card), (_, wecom), (url, ding) = self.fake.pushed
+        self.assertTrue(card["sign"] and "&sign=" in url)
+        for text in (card["card"]["body"]["elements"][0]["content"], wecom["markdown"]["content"], ding["markdown"]["text"]):
+            self.assertIn("同行早报", text)
+            self.assertIn("这次花了 $0.02", text)
+            self.assertIn("完整的在本地日报里", text)
+            self.assertNotIn("<@", text)
+
+    def test_over_the_wire(self):
+        """真走一遍 HTTP：GET、请求头、报错状态码、断开的连接；账户只许同时两个，就只同时查两个。"""
+        fake, cut, busy, most = self.fake, [], [], []
+        fake.concurrent = 2
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                busy.append(1)
+                most.append(len(busy))
+                time.sleep(0.05)
+                with fake.turn:
+                    status, body = fake.answer(self.path, self.headers)
+                busy.pop()
+                raw = json.dumps(body, ensure_ascii=False).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                if "search" in self.path and not cut:  # 第一次只给一半
+                    cut.append(1)
+                    raw = raw[:20]
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monitor.http, monitor.BASE = self.saved["http"], f"http://127.0.0.1:{server.server_port}/v1/"
+        try:
+            fake.post("小红书", "a", T0 - HOUR, words=["咖啡 店"])
+            self.list("[小红书 关键词]\n咖啡 店\n拿铁\n茶\n奶茶\n[小红书 作品]\n" + "f" * 24 + "\n")
+            text = self.go()
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIn("记下了 1 条", text)
+        self.assertIn("查不到：不存在、设为私密或已经删了", text)
+        self.assertIn("这次花了 $0.08。", text)
+        self.assertEqual((fake.charged, max(most)), (Decimal("0.08"), 2))
+
+
+class Crash(Case):
+    """数得出的每一步都断一次：请求前后、每次存盘前后、写日报前后、推送前后。"""
+
+    WATCH = ("[小红书 关键词]\n咖啡\n拿铁\n[抖音 关键词]\n茶\n[抖音 账号]\nMS4wA\n[公众号 账号]\n甲号 [重点]\n[抖音 作品]\n" + "8" * 19 + "\n[设置]\n关键词最多翻几页 = 9\n每次最多花 = 5\n")
+
+    def steps(self, at=None):
+        """第 at 步断电；返回一共有几步。"""
+        count, fake, lock = [0], self.fake, threading.Lock()
+
+        def step():
+            with lock:
+                count[0] += 1
+                fake.dead = fake.dead or count[0] == at
+                if fake.dead:
+                    raise Killed
+
+        class Db(sqlite3.Connection):
+            def __exit__(self, *error):
+                if not error[0]:
+                    try:
+                        step()
+                    except Killed:
+                        self.rollback()
+                        raise
+                super().__exit__(*error)
+                if not error[0]:
+                    step()
+
+        replace = os.replace
+
+        def http(*args, **kw):
+            step()
+            answer = fake.http(*args, **kw)
+            step()
+            return answer
+
+        def swap(*args):
+            step()
+            replace(*args)
+            step()
+
+        monitor.sqlite3 = quick(sqlite3.connect, factory=Db)
+        monitor.http, os.replace = http, swap
+        try:
+            self.go()
+        except Killed:
+            pass
+        finally:
+            monitor.sqlite3, monitor.http, os.replace = quick(sqlite3.connect), fake.http, replace
+        return count[0]
+
+    def world(self, kill=None):
+        self.fake = Fake()
+        self.fake.concurrent = self.together
+        self.fake.accounts = [{"id": "gh_a", "name": "甲号"}]
+        for i in range(4):
+            self.fake.post("小红书", f"o{i}", T0 - i * DAY, words=["咖啡"])
+            self.fake.post("抖音", f"{60000000000000000 + i}", T0 - i * DAY, account="MS4wA")
+        self.fake.post("抖音", "8" * 19, T0 - DAY, account="MS4wB")
+        self.list(self.WATCH)
+        os.environ["FEISHU_WEBHOOK"] = "https://hook.example/f"
+        first = self.steps(kill)
+        if kill:
+            self.go()
+        self.fake.post("小红书", "n1", T0 + HOUR, words=["咖啡", "拿铁"])
+        self.fake.post("小红书", "n2", T0 + 2 * HOUR, words=["咖啡"])
+        self.fake.post("抖音", "90000000000000001", T0 + HOUR, account="MS4wA")
+        self.fake.post("公众号", "w", T0 + HOUR, account="gh_a")
+        self.fake.post("抖音", "90000000000000002", T0 + HOUR, words=["茶"], only_day=True)
+        self.fake.post("抖音", "90000000000000003", T0 + 2 * HOUR, words=["茶"])
+        self.fake.posts["小红书", "o1"]["title"] = "官宣降价"
+        self.later()
+        return first
+
+    def outcome(self):
+        text = "\n".join(p.read_text("utf-8") for p in sorted((self.dir / "data/reports").glob("*.md")))
+        rows = sorted(re.findall(r"帖子\w+(?=\])", self.part(text, "新发")) + re.findall("原来叫《帖子o1》", text))
+        told = sum(Decimal(x) for x in re.findall(r"这次花了 \$([\d.]+\d)", text))
+        self.assertEqual(told, self.fake.charged)
+        return rows, self.fake.charged
+
+    def again(self):
+        self.folder.cleanup()
+        self.folder = tempfile.TemporaryDirectory()
+        self.dir = Path(self.folder.name)
+
+    def test_every_step(self):
+        for self.together in (1, 4):
+            self.again()
+            self.world()
+            total = self.steps()
+            right = self.outcome()
+            self.assertEqual(right[0], sorted(["帖子n1", "帖子n2", "帖子90000000000000001", "帖子90000000000000002", "帖子90000000000000003", "帖子w", "原来叫《帖子o1》"]))
+            self.assertGreater(total, 60)
+            for at in range(1, total + 1):
+                with self.subTest(step=at, together=self.together):
+                    self.again()
+                    self.world()
+                    self.steps(at)
+                    self.later(5 / 60)
+                    self.go()
+                    self.assertEqual(self.outcome(), right)
+                    self.assertIn(len(self.fake.pushed), (2, 3))  # 刚推出去就断电，只能再推一次；别的时候都只推一次
+
+    def test_every_step_then_twenty_hours_later(self):
+        """断在任何一步，20 小时后才重跑：断的前后发的都报一次，写进日报的钱就是扣的钱。"""
+        self.together = 4
+        self.world()
+        total = self.steps()
+        gone = "帖子90000000000000002"  # 只有近一天的搜索给它；隔了 44 小时才跑，本来就搜不到了
+        rows = [row for row in self.outcome()[0] if row != gone]
+        for at in range(1, total + 1):
+            with self.subTest(step=at):
+                self.again()
+                self.world()
+                self.steps(at)
+                self.fake.post("小红书", "z1", T0 + 40 * HOUR, words=["咖啡"])
+                self.fake.post("抖音", "90000000000000009", T0 + 40 * HOUR, account="MS4wA", words=["茶"])
+                self.later(20)
+                self.go()
+                self.assertEqual([row for row in self.outcome()[0] if row != gone], sorted(rows + ["帖子z1", "帖子90000000000000009"]))
+                self.honest()
+
+    def test_every_step_of_the_first_run(self):
+        for self.together in (1, 4):
+            self.again()
+            first = self.world()
+            self.go()
+            right = self.outcome()
+            for at in range(1, first + 1):
+                with self.subTest(step=at, together=self.together):
+                    self.again()
+                    self.world(at)
+                    self.go()
+                    self.assertEqual(self.outcome(), right)
+
+
+def one_storm(seed):
+    case = Storm("storm")
+    case.setUp()
+    try:
+        case.storm(random.Random(seed), 100)
+        return None
+    except Exception:
+        return f"种子 {seed}：{traceback.format_exc()}"
+    finally:
+        case.tearDown()
+
+
+class Storm(Case):
+    """随机故障、随机断电、随机隔多久跑一次；每一轮都对账单、进度、报告。"""
+
+    def test_storms(self):
+        """30 个种子各 100 轮；换一批：SEEDS=1000 python3 test_monitor.py Storm"""
+        first = int(os.environ.get("SEEDS", "0"))
+        with ProcessPoolExecutor(min(6, os.cpu_count() or 1)) as pool:
+            self.assertEqual([e for e in pool.map(one_storm, range(first, first + 30)) if e], [])
+
+    def storm(self, dice, rounds):
+        fake, made = self.fake, 0
+        fake.shuffle = dice
+        mark = dice.choice(["", " [重点]"])  # 没有重点时，“最多花”是一项项加出来的，不是上限
+        fake.concurrent = dice.choice([1, 2, 4])
+        self.list("[小红书 关键词]\n咖啡\n拿铁\n[抖音 关键词]\n茶\n[小红书 账号]\n" + "a" * 24 + mark + "\n[抖音 账号]\nMS4wA\n[公众号 账号]\ngh_a" + mark + "\n[抖音 作品]\n" + "8" * 19
+                  + "\n[设置]\n每次最多花 = 1\n每月最多花 = 1000\n关键词最多翻几页 = 30\n账号最多翻几页 = 30\n")
+        fake.post("抖音", "8" * 19, T0 - DAY, account="MS4wB")
+        fake.balance = Decimal(100000)
+        os.environ["FEISHU_WEBHOOK"] = "https://hook.example/f"
+        clean_at, kinds = fake.now, ["lost", "refused", "busy", "cut", "gateway", "unknown", "kill before", "kill after"]
+        for number in range(rounds + 1):
+            fake.now += DAY if number == rounds else 0
+            for _ in range(dice.randrange(4)):
+                made += 1
+                where = dice.choice([("小红书", dict(words=["咖啡"])), ("小红书", dict(words=["咖啡", "拿铁"], account="a" * 24)), ("小红书", dict(account="a" * 24)),
+                                     ("抖音", dict(account="MS4wA", pinned=dice.random() < 0.1)), ("抖音", dict(words=["茶"], only_day=dice.random() < 0.2)), ("公众号", dict(account="gh_a"))])
+                fake.post(where[0], f"{10 ** 16 + made}", fake.now - dice.random() * 2 * HOUR, likes=dice.choice([None, 5, 500]), **where[1])
+            calm = number == rounds or fake.now - clean_at > 3 * DAY  # 隔几天给一次太平，免得搜索的一周窗口把没查到的带走
+            rate = 0 if calm else dice.choice([0, 0.02, 0.1, 0.4])
+            fake.fault = lambda url: dice.choice(kinds) if dice.random() < rate else None
+            fake.hook_fault = dice.random() < rate
+            fake.drop = int(dice.random() < rate / 2)
+            for _ in range(3 if calm else 1):
+                try:
+                    again, before = ["--again"] if dice.random() < 0.1 else [], fake.charged
+                    most = re.search(r"最多花 \$([\d.]+\d|\d+)", self.go(*again, command="plan"))[1] if calm else "inf"
+                    self.go(*again)
+                    self.assertLessEqual(fake.charged - before, Decimal(most))
+                except Killed:
+                    pass
+                fake.now += 60
+            if calm:
+                clean_at = fake.now
+            self.reconcile()
+            fake.now += dice.choice([60, HOUR / 2, 3 * HOUR, 20 * HOUR, DAY, DAY, 2 * DAY])
+        texts = [p.read_text("utf-8") for p in (self.dir / "data/reports").glob("*.md")]
+        told = re.findall(r"帖子(\d+)", re.sub(r"\]\(.*", "", self.part("\n".join(texts), "新发") + self.part("\n".join(texts), "补录")))
+        self.assertEqual(len(told), len(set(told)), "同一条报了两次")
+        base = dict(self.sql("select obj, base from objects"))
+        for (platform, pid), p in fake.posts.items():
+            objs = [f"{platform}|关键词|{w}" for w in p["words"]] + [f"{platform}|账号|{p['account']}"]
+            if pid not in told and not p.get("only_day") and any(p["at"] > base.get(o, 1e99) for o in objs):
+                self.fail(f"漏了 {platform} {pid}")
+        self.assertEqual({row[0] for row in self.sql("select state from pushes")} - {"推了", "没推"}, set())
+
+    def reconcile(self):
+        """账单：服务端扣的每一笔都在本机账上，报告里写的加起来也是这个数。进度：推进到哪，哪之前的都见过。"""
+        if not (self.dir / "data/monitor.db").exists():
+            return
+        fake, ledger = self.fake, {k: (state, Decimal(charged or reserve)) for k, state, charged, reserve in self.sql("select key,state,charged,reserve from calls")}
+        for key, kept in fake.kept.items():
+            if kept["body"]["code"] == "ok":
+                state, amount = ledger[key]
+                self.assertIn(state, ("done", "sent", "lost"))
+                self.assertEqual(amount, fake.bill[kept["body"]["request_id"]])
+        settled = sum(a for s, a in ledger.values() if s != "sent")
+        lost = [k for k, (s, _) in ledger.items() if s in ("sent", "lost") and (k not in fake.kept or fake.kept[k]["body"]["code"] != "ok")]  # 其实没扣，先按最多记着
+        self.assertEqual(sum(a for s, a in ledger.values()) - sum(ledger[k][1] for k in lost), fake.charged)
+        if not self.sql("select 1 from runs where state='open'"):
+            told = sum(Decimal(x) for p in (self.dir / "data/reports").glob("*.md") for x in re.findall(r"这次花了 \$([\d.]+\d)", p.read_text("utf-8")))
+            self.assertEqual(told, settled)
+        self.honest()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
