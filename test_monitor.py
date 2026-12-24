@@ -1,5 +1,6 @@
 """python3 test_monitor.py：全部在本机跑，假服务端照 DataXAPI 的规矩收费、翻页、按编号重发，不连外网、不花钱。"""
 import contextlib
+import csv
 import io
 import json
 import os
@@ -308,6 +309,20 @@ class Case(unittest.TestCase):
 
 
 class Rules(Case):
+    def test_the_table_has_no_formulas(self):
+        titles = ["=1+1", " =1+1", "\t+SUM(1)", "-好看", "@小王 看这个", "＝1+1", "-5", "买了, \"真香\"", "3-2=1"]
+        self.fake.post("小红书", "a0", T0 - HOUR, words=["咖啡"])
+        self.list("[小红书 关键词]\n咖啡\n")
+        self.go()
+        for n, title in enumerate(titles):
+            self.fake.post("小红书", f"b{n}", T0 + HOUR + n, title=title, words=["咖啡"], account="=1")
+        self.later()
+        self.go()
+        with sorted((self.dir / "data/reports").glob("*.csv"))[-1].open(encoding="utf-8-sig", newline="") as file:
+            rows = [r for r in csv.DictReader(file) if r["情况"] == "新发"]
+        self.assertEqual({r["标题"] for r in rows}, {f"'{t}" for t in titles[:6]} | set(titles[6:]))
+        self.assertEqual({r["赞"] for r in rows}, {"10"})
+
     def test_first_run_is_a_starting_point(self):
         for i in range(5):
             self.fake.post("小红书", f"a{i}", T0 - i * HOUR, words=["咖啡"])
@@ -316,6 +331,7 @@ class Rules(Case):
         self.assertIn("最多花 $0.02", plan)
         self.assertEqual(self.fake.charged, 0)
         text = self.go()
+        self.assertLess(text.index("最多花 $0.02，到了就停"), text.index("名单上 1 个"))  # 没先看报价就跑的，头一次也先把价说了
         self.assertIn("第一次查，记下了 3 条现有内容当起点", text)
         self.assertNotIn("没查完", text)
         self.assertNotIn("**新发**", text)
@@ -324,6 +340,7 @@ class Rules(Case):
         self.later()
         self.assertIn("一般花 $0.02，最多花 $0.06", self.go(command="plan"))
         text = self.go()
+        self.assertNotIn("这次要查：", text)  # 以后定时跑，不再说
         self.assertIn("没有变化。关键词看完了搜索给的新内容。", text)
         self.assertIn("看了 5 条，接上了上次（12-20 08:00），没有变化", text)  # 第二页中间那条是 T0-4 小时
         self.assertNotIn("查全", text)
@@ -993,7 +1010,7 @@ class Platforms(Case):
         """换不了编号的，不花钱，说清要贴什么。"""
         self.list("[TikTok accounts]\nStarbucks Coffee\nhttps://vm.tiktok.com/ZM123/\n[Weibo accounts]\nhttps://weibo.com/starbucks\n")
         text = self.go()
-        self.assertEqual(text.count("use the @handle or the profile link instead"), 2)
+        self.assertEqual(text[text.index("# Competitor watch"):].count("use the @handle or the profile link instead"), 2)
         self.assertIn("use the profile link (weibo.com/u/number) instead", text)
         self.assertEqual(self.fake.charged, 0)
 
