@@ -5,6 +5,7 @@ See what changed at your competitors each day on TikTok, Instagram, YouTube, X a
     python3 monitor.py plan    先看这次最多花多少，不花钱 / the most this run can cost, free
     python3 monitor.py run     查一次，写日报，推送 / check once, write the report, post it
     python3 monitor.py push    只把没推成功的日报再推一次，不花钱 / post again what did not go through, free
+    python3 monitor.py only-new --since YYYY-MM-DD   公众号名单只取新增，确认加 --yes / new WeChat articles, add --yes to pay
 
 名单和设置在 watchlist.txt，Key 和群机器人地址放环境变量或同目录的 .env。名单第一个 [标题] 用中文写，日报就是中文；用英文写，就是英文。
 The list and settings are in watchlist.txt, the key and webhooks in the environment or .env. Reports are in the language of the list's first [heading].
@@ -30,7 +31,7 @@ import time
 import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor, wait
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from http.client import HTTPException
 from itertools import groupby
@@ -420,11 +421,14 @@ def read_list(path):
 
 
 class Monitor:
+    def folder(self, path):
+        return path.parent / "data"
+
     def __init__(self, path, again=False):
         self.settings, self.rows = read_list(path)
         self.again, self.run, self.started, self.stopped, self.prices, self.notes, self.missed, self.above = again, None, None, None, {}, {}, [], {}
         self.turn, self.workers = threading.Lock(), 1
-        self.data = path.parent / "data"
+        self.data = self.folder(path)
         (self.data / "reports").mkdir(parents=True, exist_ok=True)
         self.lock = sqlite3.connect(self.data / "lock.db", timeout=0)  # 程序一退出，锁自动放开
         try:
@@ -510,7 +514,7 @@ class Monitor:
                 raise Stop(T(f"到了你设的“{name}”{usd(limit)}。想多查，把名单里的“{name}”调大再跑，查完的不重查，没查完的从最新一条看起",
                              f"reached your “{SETTINGS_EN[name]}”, {usd(limit)}. To check more, raise it in the list and run again: what is finished is not checked twice"))
         with self.db:
-            self.db.execute("insert or replace into calls values(:key,:run,:month,:target,:endpoint,:params,:reserve,:state,:charged,:sent)", call)
+            self.db.execute("insert or replace into calls values(:key,:run,:month,:target,:endpoint,:params,:reserve,:state,:charged,:sent)", self.record(call))
         try:
             self.turn.release()  # 等回答的时候让别的对象先走；读写历史都在锁里
             try:
@@ -525,6 +529,9 @@ class Monitor:
         with self.db:
             self.settle(call["key"], "done", charged)
             apply(call, body)
+
+    def record(self, call):
+        return call
 
     def seen_in(self, call, body):
         """这份回答是哪一趟看到的。以前发出、现在才取回的旧回答，算发出那一趟的，不能当成刚看的。"""
@@ -577,7 +584,7 @@ class Monitor:
             if not (charged.is_finite() and charged >= 0):
                 raise ValueError
         except (KeyError, TypeError, ValueError, ArithmeticError):  # 没写扣了多少，才按上限记
-            raise Miss(T("返回的内容不完整", "the answer was not complete"), "incomplete", Decimal(call["reserve"]))
+            raise Miss(T("返回的内容不完整", "the answer was not complete"), "missing_amount", Decimal(call["reserve"]))
         if body["meta"].get("replayed"):
             try:
                 charged = Decimal(str(self.free(f"calls/{body['request_id']}")[1]["data"]["charged"]))
@@ -1486,32 +1493,229 @@ def load_env(path):
             pass
 
 
-def push_by_hand(given):
-    """照抄就能补推的命令：脚本和名单都用这次敲的路径，带空格的加引号。"""
+def command_line(args):
+    """照抄就能跑：脚本和名单都用这次敲的路径，带空格的加引号。"""
     windows = os.name == "nt"
     words = [COMMAND] if __package__ else ["py" if windows else "python3", sys.argv[0]]
-    words += ["push", *(["--list", given] if given else [])]
+    words += args
     return subprocess.list2cmdline(words) if windows else shlex.join(words)
+
+
+def push_by_hand(given):
+    return command_line(["push", *(["--list", given] if given else [])])
+
+
+class OnlyNew(Monitor):
+    """公众号目录。按名单分开记账和存档，不碰日报的起点、推送或翻页进度。"""
+
+    def folder(self, path):
+        return super().folder(path) / "only-new" / path.name
+
+    def record(self, call):
+        # 重开只读第一页。发请求和当场重试仍用原参数，账本不存翻页凭证。
+        return {**call, "params": "{}"}
+
+    def buy(self, target, endpoint, params, apply):
+        # 即使跨月，仍按开跑时的剩余额度封顶。
+        if self.spent("run", self.run) + self.price(endpoint) > self.maximum:
+            raise Stop(T("已到本次或本月上限。请核对名单里的“每次最多花”、“每月最多花”，或缩短名单。",
+                         "Budget reached. Check max per run and max per month, or shorten the list."))
+        super().buy(target, endpoint, params, apply)
+
+    def send(self, call, unsure):
+        try:
+            return super().send(call, unsure)
+        except Miss as error:
+            if error.charged is None or error.code == "missing_amount":
+                raise Miss(T("没收到完整回执，请先核对调用记录。重跑会重新按页计费。",
+                             "Check call history for the missing receipt. Reruns are billed by page."), error.code, None) from error
+            raise
+
+    def export(self, since, yes, repeat):
+        if any((p, m) != ("公众号", "账号") for p, m, *_ in self.rows):
+            raise Stop(T("请单独建一份只含 [公众号 账号] 的名单，可以带 [设置]。", "Use a separate list with [WeChat accounts] and optional [settings] only."))
+        self.db.executescript("""
+            create table if not exists exports(id integer primary key, since text, maximum text, saved int default 0);
+            create table if not exists heads(account text primary key, article text, published real);
+            create table if not exists articles(account text, article text, published text, title text, url text, run int, baseline int,
+                primary key(account, article));
+            create index if not exists by_run on articles(run);
+        """)
+        date = since.date().isoformat()
+        old = self.one("select since from exports limit 1")
+        if old and date != old["since"]:
+            raise Stop(T(f"这份名单从 {old['since']} 开始。要换日期，请另存一份新名单。", f"This list starts at {old['since']}. Copy it under another name for a different date."))
+        for row in self.all("select id from exports where saved=0"):
+            print(T("上回中断，先补写已取到的部分，可能没取全。", "Interrupted run: recovering its partial results first."))
+            self.save_csv(row["id"])
+
+        self.load_prices()
+        self.pages_per_account = self.limit("公众号", "账号")
+        self.endpoint = PLATFORMS["公众号"]["账号作品"]
+        targets = self.targets()
+        first = not self.one("select 1 from heads limit 1")
+        if first:
+            print(T("这次只是定起点，下次才报新增。指定日期以来的文章会单独记作历史。",
+                    "This sets the starting point. The first CSV is history. New articles are counted on the next run."))
+        maximum = (len(targets) + len(self.unknown)) * self.pages_per_account * self.price(self.endpoint)
+        for p, _, line, _ in self.unknown:
+            maximum += self.price(PLATFORMS[p]["链接找账号" if is_link(line) else "名字找账号"])
+        remaining = Decimal(str(self.settings["每月最多花"])) - self.spent("month", clock(now(), "%Y-%m"))
+        maximum = min(maximum, Decimal(str(self.settings["每次最多花"])), max(Decimal(0), remaining))
+        print(T(f"首次取到北京时间 {date}（含），每号最多 {self.pages_per_account} 页，含查号本次最多 {usd(maximum)}。",
+                f"From {date} inclusive (Beijing), up to {self.pages_per_account} pages per account. Total including lookups at most {usd(maximum)}."), flush=True)
+        if not yes:
+            print(T("没花钱。确认后加 --yes 再跑。", "Nothing spent. Add --yes to confirm."))
+            print(repeat)
+            return 0
+
+        with self.db:
+            # 上回发出后没有回执的仍占月限，但不能拿旧响应充当今天的首页。
+            self.db.execute("update calls set state='lost' where state='sent'")
+            self.run = self.db.execute("insert into exports(since,maximum) values(?,?)", (date, str(maximum))).lastrowid
+        self.maximum = maximum
+        with self.turn:
+            try:
+                for p, m, line, _ in self.unknown:
+                    self.look_up(p, m, line)
+            except Stop as error:
+                self.stopped = str(error)
+            targets = self.targets()
+            gaps = len(self.unknown)
+            for _, _, line, reason in self.unknown:
+                print(T(f"{line} 没认出这个号，请核对编号或换文章链接。", f"{line}: unresolved. Check its ID or give an article link."), self.stopped or reason)
+            for obj, name in targets:
+                ref = split(obj)[2]
+                reason = self.stopped
+                if not reason:
+                    try:
+                        reason = self.read_account(ref, since)
+                    except Stop as error:
+                        reason = self.stopped = str(error)
+                    except Miss as error:
+                        reason = str(error)
+                if reason:
+                    gaps += 1
+                    print(f"{ref} {name} " + T(f"这个号可能还有没取到的。{reason} 重跑会从第一页核对，列表按页计费。",
+                                                f"Articles may be missing. {reason} Retry this list from page one."))
+        print(T("下次照抄这条命令（会重新按页计费）：", "Next time, run this command again (billed per page):"))
+        print(repeat)
+        self.save_csv(self.run, gaps)
+        return int(bool(gaps))
+
+    def read_account(self, ref, since):
+        head = self.one("select article,published from heads where account=?", ref)
+        previous = head["article"] if head else None
+        newest = cursor = None
+        cutoff = since.timestamp()
+        for number in range(1, self.pages_per_account + 1):
+            reached = incomplete = False
+            fallback = None
+
+            def apply(call, body):
+                nonlocal newest, cursor, reached, incomplete, fallback
+                items, page = body["data"].get("items") or [], body.get("page") or {}
+                incomplete = not items or any(w.get("code") == "items_dropped" for w in body.get("warnings") or [])
+                cursor = page.get("next_cursor") if page.get("has_more") else None
+                for item in items:
+                    pid, at = item.get("id"), stamp(item.get("published_at"))
+                    if not pid or at is None:
+                        incomplete = True
+                        continue
+                    newest = newest or (pid, at)
+                    if pid == previous:
+                        reached = True
+                        break
+                    # 同次推送可能有多篇同秒文章。只认严格更早、且在以前的 CSV 里交过的编号。
+                    if head and at < head["published"] and self.one(
+                            "select 1 from articles where account=? and article=? and run<?", ref, pid, self.run):
+                        reached, fallback = True, pid
+                        break
+                    if at < cutoff:
+                        reached = not previous
+                        continue
+                    self.db.execute("insert or ignore into articles values(?,?,?,?,?,?,?)",
+                                    (ref, pid, item["published_at"], item.get("title"), item.get("url"), self.run, not head))
+                if not previous and page.get("has_more") is False:
+                    reached = True
+                if reached and not incomplete:
+                    self.db.execute("insert or replace into heads values(?,?,?)", (ref, *newest))
+
+            self.buy(ref, self.endpoint, {"id": ref, **({"cursor": cursor} if cursor else {})}, apply)
+            if incomplete:
+                return T("列表为空、缺条目或缺编号和时间，请稍后重试。", "Empty or incomplete list, missing ID or time. Try again later.")
+            if reached:
+                if fallback:
+                    print(T(f"{ref} 上次首篇 {previous} 本次没看到，可能已删除。已用更早交过的文章 {fallback} 接上。",
+                            f"{ref}: previous first article {previous} missing, possibly deleted. Matched older article {fallback} instead."))
+                print(f"{ref} " + T(f"第 {number} 页已对齐。", f"Matched on page {number}."), flush=True)
+                return None
+            if not cursor:
+                if not previous:
+                    return T("缺少下一页的翻页凭证，请稍后重跑。", "Missing next-page cursor. Try again later.")
+                return T("列表已停。核对上次首篇是否已删除，必要时复制名单换名按原日期重建，再按编号比对。",
+                         "List ended. Check for a deleted first article. If needed, rebuild with a new list name and compare IDs.")
+        return T("翻满页数。调大名单里的“账号最多翻几页”，核对预算。", "Raise max account pages in the list and check your budget.")
+
+    def save_csv(self, run, gaps=None):
+        path = self.data / "reports" / f"{run}.csv"
+        temp = path.with_suffix(".tmp")
+        rows = self.all("select account,article,published,title,url from articles where run=? order by rowid", run)
+        with temp.open("w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(T(["公众号编号", "文章编号", "发布时间", "标题", "链接"], ["Account", "Article ID", "Published", "Title", "URL"]))
+            for row in rows:
+                writer.writerow("'" + v if isinstance(v, str) and re.match(r"\s*[=+\-@＝＋－＠]", v) else v for v in row)
+        os.replace(temp, path)
+        with self.db:
+            self.db.execute("update exports set saved=1 where id=?", (run,))
+        maximum = usd(self.one("select maximum from exports where id=?", run)["maximum"])
+        held = sum((Decimal(r["reserve"]) for r in self.all("select reserve from calls where run=? and state in ('sent','lost')", run)), Decimal(0))
+        paid = usd(self.spent("run", run) - held)
+        pending = T(f"（另有最多 {usd(held)} 待核，请查调用记录）", f" (up to {usd(held)} pending, check call history)") if held else ""
+        count = "?" if gaps is None else gaps
+        history = self.one("select count(*) n from articles where run=? and baseline=1", run)["n"]
+        fresh = len(rows) - history
+        totals = T(f"历史 {history} 篇，", f"{history} historical, ") if history else ""
+        print(path)
+        print(totals + T(f"新增 {fresh} 篇，{count} 个号没对齐，实扣 {paid}{pending}，本次最多 {maximum}。",
+                         f"{fresh} new, {count} accounts unmatched, charged {paid}{pending}, maximum {maximum}."))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.replace("python3 monitor.py", COMMAND), formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("plan", "run", "push"))
+    parser.add_argument("command", choices=("plan", "run", "push", "only-new"))
+    parser.add_argument("--since", help="only-new 首次取到哪天（北京时间，含当天） / first date inclusive in Beijing, YYYY-MM-DD")
+    parser.add_argument("--yes", action="store_true", help="only-new 确认花费 / approve the quoted maximum")
     parser.add_argument("--list", help="名单文件，默认是同目录的 watchlist.txt / the list, watchlist.txt in this folder unless given")
     parser.add_argument("--again", action="store_true", help="刚查过的、之前没查到的也再查一次，会照常花钱 / check again what was just checked or not found, at the usual cost")
     args = parser.parse_args(argv)
+    if args.command == "only-new":
+        if args.again or not re.fullmatch(r"\d{4}-\d\d-\d\d", args.since or ""):
+            parser.error("only-new --since YYYY-MM-DD [--yes]，不加 --again / no --again")
+        try:
+            since = datetime.fromisoformat(args.since).replace(tzinfo=timezone(timedelta(hours=8)))
+        except ValueError:
+            parser.error("日期无效 / invalid --since date")
+        if since.timestamp() > now():
+            parser.error("不能用未来的日期 / --since cannot be in the future")
+    elif args.since is not None or args.yes:
+        parser.error("--since 和 --yes 只用于 only-new / only-new only")
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     path = Path(args.list or ("watchlist.txt" if __package__ else Path(__file__).resolve().parent / "watchlist.txt")).resolve()
     load_env(path.parent / ".env")
-    if args.command == "run" and not re.fullmatch(r"[!-~]+", os.environ.get("DATAXAPI_API_KEY", "")):
+    if (args.command == "run" or args.yes) and not re.fullmatch(r"[!-~]+", os.environ.get("DATAXAPI_API_KEY", "")):
         read_list(path)  # 先看名单，好知道用哪种话说
         sys.exit(T(f"还没设 Key。拿一把（免费试用最多 333 次，不用绑卡）：{sign_up()}\n然后在名单旁边的 .env 里写一行：DATAXAPI_API_KEY=你的Key",
                    f"No key set yet. Get one (free trial, up to 333 calls, no card): {sign_up()}\nThen write this line in .env next to your list: DATAXAPI_API_KEY=your key"))
-    monitor = Monitor(path, args.again)
+    monitor = OnlyNew(path) if args.command == "only-new" else Monitor(path, args.again)
     monitor.by_hand = push_by_hand(args.list)
     try:
+        if args.command == "only-new":
+            words = list(sys.argv[1:] if argv is None else argv)
+            return monitor.export(since, args.yes, command_line(words if args.yes else words + ["--yes"]))
         if args.command == "plan":
             monitor.plan()
             return 0
@@ -1535,6 +1739,9 @@ def main(argv=None):
         print(error)
         return 1
     except KeyboardInterrupt:
+        if args.command == "only-new":
+            print(T("已停。原命令重跑会补写表格，从第一页重新核对，列表按页计费。", "Stopped. Rerun to recover the CSV and check again from page one, billed by page."))
+            return 130
         print(T("停了。已经查到的和花掉的都存好了。半小时内再跑会接着查，过后就从最新一条看起",
                 "Stopped. What was found and spent is saved. Run again within half an hour to pick up here; after that it starts from the newest post"), flush=True)
         os._exit(130)  # 不等还没回来的请求；它们的编号已经存盘，下次取回

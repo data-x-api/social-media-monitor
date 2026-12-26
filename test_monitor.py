@@ -310,6 +310,224 @@ class Case(unittest.TestCase):
         return "\n".join(re.findall(rf"\*\*{name}\*\*[^\n]*\n\n((?:- .*(?:\n    .*)*\n?)+)", text))
 
 
+class OnlyNew(Case):
+    def setUp(self):
+        super().setUp()
+        self.folder_new = self.dir / "data/only-new/watchlist.txt"
+        self.watch = "[公众号 账号]\ngh_a\n"
+        self.list(self.watch)
+        self.start = datetime(2026, 12, 20, tzinfo=timezone.utc).timestamp() - 8 * HOUR
+        self.fake.now = self.start + 12 * HOUR
+
+    def fetch(self, *args, since="2026-12-20"):
+        return self.go("--since", since, *args, command="only-new")
+
+    def ids(self, run):
+        with (self.folder_new / f"reports/{run}.csv").open(encoding="utf-8-sig", newline="") as f:
+            return [r["文章编号"] for r in csv.DictReader(f)]
+
+    def post(self, n, account="gh_a", **args):
+        self.fake.post("公众号", str(n), self.start + n, account=account, **args)
+
+    def test_date_then_second_page_then_zero(self):
+        self.list(self.watch + "gh_b\n[设置]\n账号最多翻几页 = 3")
+        for i in range(-3, 6):
+            self.post(i)
+        self.post(20, "gh_b", title=" =1+2")
+        self.assertIn("最多 $0.12", self.fetch())
+        self.assertFalse(self.fake.calls)
+        first = self.fetch("--yes")
+        self.assertIn("这次只是定起点，下次才报新增", first.splitlines()[0])
+        self.assertIn("历史 7 篇，新增 0 篇，0 个号没对齐，实扣 $0.08，本次最多 $0.12", first)
+        self.assertEqual(self.ids(1), ["5", "4", "3", "2", "1", "0", "20"])
+        self.assertIn("' =1+2", (self.folder_new / "reports/1.csv").read_text("utf-8"))
+        self.later(2)
+        for i in range(6, 10):
+            self.post(i)
+        self.assertIn("实扣 $0.06", self.fetch("--yes"))
+        self.assertEqual(self.ids(2), ["9", "8", "7", "6"])
+        self.assertIn("新增 0 篇，0 个号没对齐，实扣 $0.04", self.fetch("--yes"))
+        self.assertEqual(self.ids(3), [])
+        self.assertEqual(self.fake.charged, Decimal("0.18"))
+        with sqlite3.connect(self.folder_new / "monitor.db") as db:
+            self.assertFalse(db.execute("select 1 from calls where params like '%cursor%'").fetchall())
+        self.assertIn("要换日期", self.fetch("--yes", since="2026-12-19"))
+        self.assertEqual(self.code, 1)
+        self.assertEqual(self.fake.charged, Decimal("0.18"))
+
+    def test_keeps_old_boundary_on_gaps(self):
+        self.post(1)
+        self.post(2)
+        self.fetch("--yes")
+        self.list(self.watch + "[设置]\n账号最多翻几页 = 1")
+        for i in range(3, 8):
+            self.post(i)
+        self.assertIn("这个号可能还有没取到的", self.fetch("--yes"))
+        self.assertEqual(self.code, 1)
+        self.assertEqual(self.ids(2), ["7", "6", "5"])
+        self.list(self.watch)
+        self.fake.posts["公众号", "2"]["gone"] = True
+        third = self.fetch("--yes")
+        self.assertIn("上次首篇 2 本次没看到，可能已删除", third)
+        self.assertIn("已用更早交过的文章 1 接上", third)
+        self.assertEqual(self.code, 0)
+        self.assertEqual(self.ids(3), ["4", "3"])
+        self.fake.posts["公众号", "2"]["gone"] = False
+        self.assertIn("新增 0 篇，0 个号没对齐", self.fetch("--yes"))
+        self.assertEqual(self.code, 0)
+        self.assertIn("实扣 $0.02", self.fetch("--yes"))
+
+    def test_missing_head_needs_an_older_delivered_id(self):
+        self.post(4)
+        self.fake.post("公众号", "sibling", self.start + 4, account="gh_a")
+        self.fetch("--yes")
+        self.fake.posts["公众号", "4"]["gone"] = True
+        self.post(2)
+        self.post(5)
+        self.assertIn("1 个号没对齐", self.fetch("--yes"))
+        self.assertEqual(self.ids(2), ["5", "2"])
+        self.assertEqual(self.code, 1)
+        self.assertIn("已用更早交过的文章 2 接上", self.fetch("--yes"))
+        self.assertEqual(self.code, 0)
+        self.assertNotIn("可能已删除", self.fetch("--yes"))
+
+    def test_next_command_is_copyable(self):
+        self.post(1)
+        path = self.dir / "a b.txt"
+        path.write_text(self.watch, encoding="utf-8")
+        words = ["only-new", "--since", "2026-12-20", "--list", str(path)]
+        command = monitor.command_line(words + ["--yes"])
+        for args in (words, words + ["--yes"]):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(monitor.main(args), 0)
+            self.assertIn(command, out.getvalue().splitlines())
+        if os.name != "nt":
+            executable = ["social-media-monitor"] if monitor.__package__ else ["python3", sys.argv[0]]
+            self.assertEqual(shlex.split(command), executable + words + ["--yes"])
+
+    def test_interrupted_csv_and_cursor_expiry(self):
+        for i in range(5):
+            self.post(i)
+        self.fake.fault = lambda url: "kill after" if "cursor=" in url else None
+        with self.assertRaises(Killed):
+            self.fetch("--yes")
+        self.later(2)
+        self.fake.fault = None
+        self.post(6)
+        report = self.fetch("--yes")
+        self.assertIn("先补写", report)
+        self.assertIn("最多 $0.02 待核", report)
+        self.assertNotIn("cursor", self.fake.calls[2][1])
+        self.assertEqual(self.ids(1), ["4", "3", "2"])
+        self.assertEqual(self.ids(2), ["6", "1", "0"])
+        self.assertEqual(self.code, 0)
+        self.assertEqual(self.fake.charged, Decimal("0.08"))
+
+    def test_budgets_and_aliases(self):
+        self.fake.accounts = [{"id": "gh_a", "name": "测试号"}]
+        self.list(self.watch + "测试号\ngh_b\n[设置]\n每次最多花 = 0.04\n每月最多花 = 0.08")
+        self.post(1)
+        self.post(2, "gh_b")
+        self.assertIn("1 个号没对齐，实扣 $0.04，本次最多 $0.04", self.fetch("--yes"))
+        self.assertEqual(self.ids(1), ["1"])
+        self.assertIn("0 个号没对齐，实扣 $0.04", self.fetch("--yes"))
+        self.assertEqual(self.ids(2), ["2"])
+        self.assertIn("2 个号没对齐，实扣 $0，本次最多 $0", self.fetch("--yes"))
+        self.assertEqual(self.fake.charged, Decimal("0.08"))
+
+    def test_incomplete_page_does_not_advance(self):
+        self.post(1)
+        self.fetch("--yes")
+        self.post(2)
+        self.post(3)
+        self.fake.drop = 1
+        self.assertIn("缺条目", self.fetch("--yes"))
+        self.assertEqual(self.code, 1)
+        self.fake.posts["公众号", "1"]["dated"] = False
+        self.assertIn("缺编号和时间", self.fetch("--yes"))
+        self.assertEqual(self.code, 1)
+        self.fake.posts["公众号", "1"]["dated"] = True
+        self.assertIn("0 个号没对齐", self.fetch("--yes"))
+        self.assertEqual(self.ids(4), [])
+
+    def test_isolated_from_daily_and_mixed_lists(self):
+        self.list(self.watch + "[小红书 关键词]\n咖啡")
+        self.assertIn("单独建", self.fetch("--yes"))
+        self.assertFalse(self.fake.calls)
+        self.list(self.watch)
+        self.post(1)
+        self.go()
+        before = (self.dir / "data/monitor.db").read_bytes()
+        os.environ["FEISHU_WEBHOOK"] = "https://example.com"
+        self.fetch("--yes")
+        self.assertEqual(self.ids(1), ["1"])
+        self.assertEqual(before, (self.dir / "data/monitor.db").read_bytes())
+        self.assertFalse(self.fake.pushed)
+
+    def test_uncertain_charge_is_separate(self):
+        self.post(1)
+        self.fake.fault = lambda url: "cut" if "/articles/list" in url else None
+        report = self.fetch("--yes")
+        self.assertIn("实扣 $0（另有最多 $0.02 待核", report)
+        self.assertNotIn("不会多扣", report)
+        self.assertEqual(self.fake.charged, Decimal("0.02"))
+        self.assertEqual(self.code, 1)
+        self.fake.fault = None
+        self.fetch("--yes")
+        self.assertEqual(self.ids(2), ["1"])
+
+    def test_missing_billing_never_reported_as_actual(self):
+        self.post(1)
+
+        def missing(url, *args, **kwargs):
+            status, raw = self.fake.http(url, *args, **kwargs)
+            if "/articles/list" in url:
+                body = json.loads(raw)
+                del body["meta"]["billing"]
+                return status, json.dumps(body).encode()
+            return status, raw
+
+        monitor.http = missing
+        self.assertIn("实扣 $0（另有最多 $0.02 待核", self.fetch("--yes"))
+        self.assertEqual(self.code, 1)
+
+    def test_same_second_different_articles_and_repeated_page(self):
+        self.post(1)
+        self.fake.post("公众号", "second", self.start + 1, account="gh_a")
+        self.post(-1)
+        self.fake.page = 2
+        serve = self.fake.serve
+
+        def duplicate(endpoint, params, fail):
+            status, body = serve(endpoint, params, fail)
+            if "cursor" in params:
+                body["data"]["items"].insert(0, self.fake.item(endpoint, self.fake.posts["公众号", "second"]))
+            return status, body
+
+        self.fake.serve = duplicate
+        self.fetch("--yes")
+        self.assertEqual(self.ids(1), ["1", "second"])
+        self.fake.posts["公众号", "1"]["url"] = "https://example.com/changed"
+        self.assertIn("新增 0 篇，0 个号没对齐", self.fetch("--yes"))
+
+    def test_broken_first_page_does_not_become_a_boundary(self):
+        for n in range(6):
+            self.post(n)
+        serve = self.fake.serve
+
+        def broken(endpoint, params, fail):
+            status, body = serve(endpoint, params, fail)
+            body["page"]["next_cursor"] = None
+            return status, body
+
+        self.fake.serve = broken
+        self.assertIn("这个号可能还有没取到的", self.fetch("--yes"))
+        self.assertEqual(self.code, 1)
+        self.fake.serve = serve
+        self.assertIn("历史 3 篇，新增 0 篇，0 个号没对齐", self.fetch("--yes"))
+        self.assertEqual(self.ids(2), ["2", "1", "0"])
+
+
 class Rules(Case):
     def test_the_table_has_no_formulas(self):
         titles = ["=1+1", " =1+1", "\t+SUM(1)", "-好看", "@小王 看这个", "＝1+1", "-5", "买了, \"真香\"", "3-2=1"]
