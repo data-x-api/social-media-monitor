@@ -188,6 +188,8 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 
 ## 花多少钱
 
+替多家客户做报告？[用三家客户试一次分账](examples/multi-client/README.md)。一条命令离线跑完限额、换 Key 和月末导表。接入自己的程序后，每家客户一把 Key，按实扣金额算账。
+
 价格每次运行时从[线上目录](https://dataxapi.com/zh/pricing/?ref=gh-social-media-monitor)读。按 2026-12-24 的目录价，每天跑一次、一个月 30 天：
 
 | 盯什么 | 每天 | 一个月 |
@@ -379,6 +381,8 @@ schtasks /Create /TN social-media-monitor /SC DAILY /ST 08:07 /TR "cmd /c cd /d 
 A missed day is made up on the next run.
 
 ### What it costs
+
+Reporting for multiple clients? [Try the three-client example](examples/multi-client/README.md) offline. It covers spending limits, key replacement and a monthly CSV for each client. The walkthrough is in Chinese.
 
 Prices are read from the [live list](https://dataxapi.com/pricing/?ref=gh-social-media-monitor) on every run. At the prices of December 24, 2026, checked once a day for 30 days:
 
