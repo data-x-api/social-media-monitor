@@ -355,6 +355,88 @@ class OnlyNew(Case):
         self.assertEqual(self.code, 1)
         self.assertEqual(self.fake.charged, Decimal("0.18"))
 
+    def test_pin_is_not_a_watermark(self):
+        self.post(1, pinned=True)
+        self.post(2)
+        self.fetch("--yes")
+        for i in range(3, 8):
+            self.post(i)
+        self.fetch("--yes")
+        self.assertEqual(self.ids(2), list("76543"))
+        self.fake.posts["公众号", "1"]["pinned"] = False
+        self.fake.posts["公众号", "2"]["pinned"] = True
+        self.post(8)
+        self.fetch("--yes")
+        self.assertEqual(self.ids(3), ["8"])
+        self.fetch("--yes")
+        self.assertEqual(self.ids(4), [])
+
+    def test_pin_before_since_does_not_end_history(self):
+        self.post(-40, pinned=True)
+        for i in range(1, 6):
+            self.post(i)
+        self.fetch("--yes")
+        self.assertEqual(self.ids(1), list("54321"))
+
+    def test_late_sibling_after_head_and_page_break(self):
+        self.post(2)
+        self.post(1)
+        self.fetch("--yes")
+        for i in range(5):
+            self.fake.post("公众号", f"b{i}", self.start + 2, account="gh_a")
+        report = self.fetch("--yes")
+        self.assertEqual(self.code, 0)
+        self.assertEqual(self.ids(2), [f"b{i}" for i in range(5)])
+        self.assertIn("实扣 $0.06", report)
+        self.fetch("--yes")
+        self.assertEqual(self.ids(3), [])
+
+    def test_only_new_after_export_and_after_retry(self):
+        base = self.dir / "有 空格"
+        base.mkdir()
+        index = base / "index.csv"
+        args = ["only-new", "--from-export", str(index), "gh_a"]
+
+        def invoke(*more):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                result = monitor.main(args + list(more))
+            self.assertEqual(result, 0, output.getvalue())
+            return output.getvalue()
+
+        def ids(run):
+            with (base / f"data/only-new/index.csv.gh_a/reports/{run}.csv").open(encoding="utf-8-sig") as f:
+                return [r["文章编号"] for r in csv.DictReader(f)]
+
+        index.write_text("编号,发布时间\n1,2026-12-20 00:00\n", encoding="utf-8-sig")
+        self.post(1)
+        self.post(2)
+        self.assertIn("没花钱", invoke())
+        self.assertFalse(self.fake.calls)
+        self.assertIn("新增 1 篇", invoke("--yes"))
+        self.assertEqual(ids(1), ["2"])
+        self.assertIn("新增 0 篇", invoke("--yes"))
+        self.assertEqual(ids(2), [])
+        index.write_text("ID,Published (Beijing time)\n3,2026-12-20 00:00\n1,2026-12-20 00:00\n", encoding="utf-8-sig")
+        self.post(3)
+        self.post(4)
+        self.assertIn("新增 1 篇，0 个号没对齐，实扣 $0.04", invoke("--yes"))
+        self.assertEqual(ids(3), ["4"])
+        self.assertEqual(self.fake.charged, Decimal("0.08"))
+        index.write_text("来源,编号,发布时间\ngh_b,2,2026-12-20T00:10:00+08:00\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(monitor.main(args + ["--yes"]), 1)
+        self.assertEqual(self.fake.charged, Decimal("0.08"))
+
+    def test_partial_table_excludes_unexported_older_posts(self):
+        index = self.dir / "内容.csv"
+        index.write_text("来源,编号,发布时间\ngh_a,2,2026-12-19T16:00:02Z\ngh_b,3,2026-12-19T16:00:03Z\n", encoding="utf-8-sig")
+        for i in range(1, 4):
+            self.post(i)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(monitor.main(["only-new", "--from-export", str(index), "gh_a", "--yes"]), 0)
+        with (self.dir / "data/only-new/内容.csv.gh_a/reports/1.csv").open(encoding="utf-8-sig") as f:
+            self.assertEqual([r["文章编号"] for r in csv.DictReader(f)], ["3"])
+
     def test_keeps_old_boundary_on_gaps(self):
         self.post(1)
         self.post(2)

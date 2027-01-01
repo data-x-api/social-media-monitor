@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "social-media-monitor"
-version = "1.1.0"
+version = "1.1.1"
 description = "小红书、抖音、公众号、视频号、B站、快手、微博竞品监控：盯同行账号、关键词和单条作品，新发的、涨得快的每天写成日报，推到飞书、企业微信、钉钉。Competitor monitoring on TikTok, Instagram, YouTube and X: new and fast-growing posts, daily, in Slack or Discord, no login."
 dynamic = ["readme"]
 license = "MIT"

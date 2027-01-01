@@ -5,6 +5,7 @@ See what changed at your competitors each day on TikTok, Instagram, YouTube, X a
     python3 monitor.py plan    先看这次最多花多少，不花钱 / the most this run can cost, free
     python3 monitor.py run     查一次，写日报，推送 / check once, write the report, post it
     python3 monitor.py push    只把没推成功的日报再推一次，不花钱 / post again what did not go through, free
+    python3 monitor.py only-new --from-export index.csv gh_ID  接着归档查新增 / continue from an export, add --yes to pay
     python3 monitor.py only-new --since YYYY-MM-DD   公众号名单只取新增，确认加 --yes / new WeChat articles, add --yes to pay
 
 名单和设置在 watchlist.txt，Key 和群机器人地址放环境变量或同目录的 .env。名单第一个 [标题] 用中文写，日报就是中文；用英文写，就是英文。
@@ -424,8 +425,11 @@ class Monitor:
     def folder(self, path):
         return path.parent / "data"
 
-    def __init__(self, path, again=False):
-        self.settings, self.rows = read_list(path)
+    def __init__(self, path, again=False, account=None):
+        if account:
+            self.settings, self.rows = dict(SETTINGS), [("公众号", "账号", account, False)]
+        else:
+            self.settings, self.rows = read_list(path)
         self.again, self.run, self.started, self.stopped, self.prices, self.notes, self.missed, self.above = again, None, None, None, {}, {}, [], {}
         self.turn, self.workers = threading.Lock(), 1
         self.data = self.folder(path)
@@ -1497,6 +1501,8 @@ def command_line(args):
     """照抄就能跑：脚本和名单都用这次敲的路径，带空格的加引号。"""
     windows = os.name == "nt"
     words = [COMMAND] if __package__ else ["py" if windows else "python3", sys.argv[0]]
+    if __package__ and "--from-export" in args:
+        words = ["uvx", "social-media-monitor@1.1.1"]
     words += args
     return subprocess.list2cmdline(words) if windows else shlex.join(words)
 
@@ -1531,7 +1537,27 @@ class OnlyNew(Monitor):
                              "Check call history for the missing receipt. Reruns are billed by page."), error.code, None) from error
             raise
 
-    def export(self, since, yes, repeat):
+    def exported(self, index):
+        """整号归档存北京时间，单页导出存带时区的 ISO 时间。只读取指定号的编号和时间。"""
+        ref = self.rows[0][2]
+        saved = {}
+        try:
+            with index.open(encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    if "来源" in row and row["来源"] != ref:
+                        continue
+                    pid = row.get("编号") or row.get("ID")
+                    when = row.get("发布时间") or row.get("Published (Beijing time)")
+                    if not pid or not when:
+                        raise ValueError
+                    dt = datetime.fromisoformat(when.replace("Z", "+00:00"))
+                    saved[pid] = dt if dt.tzinfo else dt.replace(tzinfo=timezone(timedelta(hours=8)))
+            newest = max(saved, key=saved.get)
+        except (OSError, ValueError, csv.Error) as error:
+            raise Stop(T("请检查导出表，需保留这个号的文章编号和发布时间。", "Check the exported IDs and publication times for this account.")) from error
+        return ref, newest, saved
+
+    def export(self, since, yes, repeat, index=None):
         if any((p, m) != ("公众号", "账号") for p, m, *_ in self.rows):
             raise Stop(T("请单独建一份只含 [公众号 账号] 的名单，可以带 [设置]。", "Use a separate list with [WeChat accounts] and optional [settings] only."))
         self.db.executescript("""
@@ -1541,9 +1567,13 @@ class OnlyNew(Monitor):
                 primary key(account, article));
             create index if not exists by_run on articles(run);
         """)
-        date = since.date().isoformat()
         old = self.one("select since from exports limit 1")
-        if old and date != old["since"]:
+        if index:
+            ref, newest, saved = self.exported(index)
+            # 没导完历史的表也只接续最新一批，不能把更早的条目当新增。
+            since = saved[newest].astimezone(timezone(timedelta(hours=8)))
+        date = since.date().isoformat()
+        if not index and old and date != old["since"]:
             raise Stop(T(f"这份名单从 {old['since']} 开始。要换日期，请另存一份新名单。", f"This list starts at {old['since']}. Copy it under another name for a different date."))
         for row in self.all("select id from exports where saved=0"):
             print(T("上回中断，先补写已取到的部分，可能没取全。", "Interrupted run: recovering its partial results first."))
@@ -1554,7 +1584,9 @@ class OnlyNew(Monitor):
         self.endpoint = PLATFORMS["公众号"]["账号作品"]
         targets = self.targets()
         first = not self.one("select 1 from heads limit 1")
-        if first:
+        if index:
+            print(T(f"从已导出的 {len(saved)} 篇接着查，只交新增目录。", f"Continuing from {len(saved)} archived articles. Only new entries will be saved."))
+        elif first:
             print(T("这次只是定起点，下次才报新增。指定日期以来的文章会单独记作历史。",
                     "This sets the starting point. The first CSV is history. New articles are counted on the next run."))
         maximum = (len(targets) + len(self.unknown)) * self.pages_per_account * self.price(self.endpoint)
@@ -1570,6 +1602,13 @@ class OnlyNew(Monitor):
             return 0
 
         with self.db:
+            if index:
+                # 也认后来另跑整号导出补过的编号。旧表不能把已对齐的起点往回挪。
+                self.db.executemany("insert or ignore into articles values(?,?,?,null,null,0,1)",
+                                    ((ref, pid, dt.isoformat()) for pid, dt in saved.items()))
+                self.db.execute("insert into heads values(?,?,?) on conflict(account) do update set "
+                                "article=excluded.article,published=excluded.published where excluded.published>heads.published",
+                                (ref, newest, saved[newest].timestamp()))
             # 上回发出后没有回执的仍占月限，但不能拿旧响应充当今天的首页。
             self.db.execute("update calls set state='lost' where state='sent'")
             self.run = self.db.execute("insert into exports(since,maximum) values(?,?)", (date, str(maximum))).lastrowid
@@ -1608,36 +1647,45 @@ class OnlyNew(Monitor):
         previous = head["article"] if head else None
         newest = cursor = None
         cutoff = since.timestamp()
+        matched = False
         for number in range(1, self.pages_per_account + 1):
             reached = incomplete = False
             fallback = None
 
             def apply(call, body):
-                nonlocal newest, cursor, reached, incomplete, fallback
+                nonlocal newest, cursor, matched, reached, incomplete, fallback
                 items, page = body["data"].get("items") or [], body.get("page") or {}
                 incomplete = not items or any(w.get("code") == "items_dropped" for w in body.get("warnings") or [])
                 cursor = page.get("next_cursor") if page.get("has_more") else None
+                # 公众号目录没有可靠的置顶标志。整页按编号去重，取最新时间，不能碰到旧文就停。
+                tail = None
                 for item in items:
                     pid, at = item.get("id"), stamp(item.get("published_at"))
                     if not pid or at is None:
                         incomplete = True
                         continue
-                    newest = newest or (pid, at)
+                    if not newest or at > newest[1]:
+                        newest = (pid, at)
                     if pid == previous:
-                        reached = True
-                        break
-                    # 同次推送可能有多篇同秒文章。只认严格更早、且在以前的 CSV 里交过的编号。
-                    if head and at < head["published"] and self.one(
-                            "select 1 from articles where account=? and article=? and run<?", ref, pid, self.run):
-                        reached, fallback = True, pid
-                        break
-                    if at < cutoff:
-                        reached = not previous
-                        continue
-                    self.db.execute("insert or ignore into articles values(?,?,?,?,?,?,?)",
-                                    (ref, pid, item["published_at"], item.get("title"), item.get("url"), self.run, not head))
-                if not previous and page.get("has_more") is False:
-                    reached = True
+                        matched = True
+                    if not item.get("is_pinned"):
+                        if tail is not None and at > tail:
+                            fallback = None  # 后面还有更新的文章，前面的旧文可能置顶了。
+                        tail = at
+                        if head and not matched and not fallback and at < head["published"] and self.one(
+                                "select 1 from articles where account=? and article=? and run<?", ref, pid, self.run):
+                            fallback = pid
+                    if at >= cutoff:
+                        self.db.execute("insert or ignore into articles values(?,?,?,?,?,?,?)",
+                                        (ref, pid, item["published_at"], item.get("title"), item.get("url"), self.run, not head))
+                end = page.get("has_more") is False
+                if head:
+                    if matched:
+                        fallback = None
+                    # 上次首篇恰好落在页尾时，下一页还可能有同一秒推送的兄弟篇。
+                    reached = (matched or fallback is not None) and (end or (tail is not None and tail < head["published"]))
+                else:
+                    reached = end or (tail is not None and tail < cutoff)
                 if reached and not incomplete:
                     self.db.execute("insert or replace into heads values(?,?,?)", (ref, *newest))
 
@@ -1685,12 +1733,20 @@ class OnlyNew(Monitor):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.replace("python3 monitor.py", COMMAND), formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("plan", "run", "push", "only-new"))
+    parser.add_argument("--from-export", nargs=2, metavar=("CSV", "ID"), help="接着导出表查新增 / Watch an exported WeChat account")
     parser.add_argument("--since", help="only-new 首次取到哪天（北京时间，含当天） / first date inclusive in Beijing, YYYY-MM-DD")
     parser.add_argument("--yes", action="store_true", help="only-new 确认花费 / approve the quoted maximum")
     parser.add_argument("--list", help="名单文件，默认是同目录的 watchlist.txt / the list, watchlist.txt in this folder unless given")
     parser.add_argument("--again", action="store_true", help="刚查过的、之前没查到的也再查一次，会照常花钱 / check again what was just checked or not found, at the usual cost")
     args = parser.parse_args(argv)
-    if args.command == "only-new":
+    if args.from_export:
+        index, account = args.from_export
+        if (args.command != "only-new" or args.list or args.since is not None or args.again
+                or not re.fullmatch(r"gh_[a-zA-Z0-9_]+", account)):
+            parser.error("only-new --from-export index.csv gh_... [--yes]")
+        index = Path(index).resolve()
+        since = None
+    elif args.command == "only-new":
         if args.again or not re.fullmatch(r"\d{4}-\d\d-\d\d", args.since or ""):
             parser.error("only-new --since YYYY-MM-DD [--yes]，不加 --again / no --again")
         try:
@@ -1705,17 +1761,23 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     path = Path(args.list or ("watchlist.txt" if __package__ else Path(__file__).resolve().parent / "watchlist.txt")).resolve()
-    load_env(path.parent / ".env")
+    if args.from_export:
+        path = index.with_name(f"{index.name}.{account}")  # 给账本分目录，不写名单或 Key。
+        load_env(Path(".env"))
+    else:
+        load_env(path.parent / ".env")
     if (args.command == "run" or args.yes) and not re.fullmatch(r"[!-~]+", os.environ.get("DATAXAPI_API_KEY", "")):
-        read_list(path)  # 先看名单，好知道用哪种话说
+        if not args.from_export:
+            read_list(path)  # 先看名单，好知道用哪种话说
         sys.exit(T(f"还没设 Key。拿一把（免费试用最多 333 次，不用绑卡）：{sign_up()}\n然后在名单旁边的 .env 里写一行：DATAXAPI_API_KEY=你的Key",
                    f"No key set yet. Get one (free trial, up to 333 calls, no card): {sign_up()}\nThen write this line in .env next to your list: DATAXAPI_API_KEY=your key"))
-    monitor = OnlyNew(path) if args.command == "only-new" else Monitor(path, args.again)
+    monitor = OnlyNew(path, account=account if args.from_export else None) if args.command == "only-new" else Monitor(path, args.again)
     monitor.by_hand = push_by_hand(args.list)
     try:
         if args.command == "only-new":
             words = list(sys.argv[1:] if argv is None else argv)
-            return monitor.export(since, args.yes, command_line(words if args.yes else words + ["--yes"]))
+            return monitor.export(since, args.yes, command_line(words if args.yes else words + ["--yes"]),
+                                  index if args.from_export else None)
         if args.command == "plan":
             monitor.plan()
             return 0
